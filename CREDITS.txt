@@ -1,0 +1,18 @@
+Rhodium  /  Grand Piano
+
+Accurate-Salamander Grand Piano 6.3
+Remastering and live preset by Chisato Yamauchi
+Retuning by Hiroharu Narikawa
+Original Salamander Grand Piano recordings by Alexander Holm
+
+https://www.ir.isas.jaxa.jp/~cyamauch/AccurateSalamander/
+https://github.com/sfzinstruments/SalamanderGrandPiano
+
+The soundbank is licensed under Creative Commons Attribution 3.0 Unported.
+https://creativecommons.org/licenses/by/3.0/
+
+Rhodium downloads the original archive on request. Its Rust player interprets
+the live flat preset, adjusts controller defaults for performance, and resamples
+the unmodified recordings for the selected output. The preview is an original
+Rhodium performance using this instrument. The library includes the authors'
+readme files and notices. No endorsement by the authors is implied.

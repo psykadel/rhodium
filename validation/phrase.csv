@@ -1,0 +1,3 @@
+file,frames,median_power_centroid_hz,median_fraction_above_2khz,median_crest_db
+target/herweg.f32,1379,469.736887,0.000042,8.405281
+target/rhodium.f32,281,333.343313,0.000009,9.380049

@@ -1,0 +1,19 @@
+[package]
+name = "rhodium"
+version = "0.1.0"
+edition = "2021"
+default-run = "rhodium"
+license = "MIT"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[features]
+calibration = []
+
+[[bin]]
+name = "fit"
+path = "src/bin/fit.rs"
+required-features = ["calibration"]

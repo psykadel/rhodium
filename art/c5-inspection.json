@@ -1,0 +1,49 @@
+{
+  "blender": {
+    "background": true,
+    "build_hash": "9e2066aef7ef",
+    "version": "5.2.1 LTS",
+    "version_tuple": [
+      5,
+      2,
+      1
+    ]
+  },
+  "hard_gate_pass": true,
+  "issues": [],
+  "totals": {
+    "actions": 8,
+    "armatures": 0,
+    "bones": 0,
+    "boundary_edges": 0,
+    "cameras": 4,
+    "constraints": 0,
+    "degenerate_faces": 0,
+    "edges": 278406,
+    "flat_polygons": 16718,
+    "geometry_nodes_modifiers": 0,
+    "images": 0,
+    "invalid_vertices": 0,
+    "isolated_vertices": 0,
+    "lights": 7,
+    "materials": 37,
+    "mesh_objects": 1725,
+    "missing_material_faces": 0,
+    "node_materials": 37,
+    "non_manifold_edges": 0,
+    "objects": 1736,
+    "polygons": 132819,
+    "refinement_modifiers": 938,
+    "rigid_body_objects": 0,
+    "shape_keys": 0,
+    "simulation_modifiers": 0,
+    "smooth_polygons": 116101,
+    "textured_materials": 0,
+    "triangles": 291174,
+    "uv_mapped_meshes": 0,
+    "vertices": 149021,
+    "weighted_meshes": 0,
+    "wire_edges": 0,
+    "zero_length_edges": 0
+  }
+}

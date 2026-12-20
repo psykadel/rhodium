@@ -1,0 +1,11 @@
+{
+  "keys": 73,
+  "ground_contacts": 5,
+  "frames": 30,
+  "key_dip_mm": [
+    9.107,
+    9.53
+  ],
+  "pedal_floor_clearance_mm": 8.297,
+  "rod_lift_mm": 6.0
+}

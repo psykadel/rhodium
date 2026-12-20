@@ -1,0 +1,13 @@
+{
+  "inlay_width_mm": 137.774,
+  "keys": 88,
+  "key_dip_mm": [
+    9.181,
+    9.791
+  ],
+  "pedals": 3,
+  "pedal_clearance_mm": 44.368,
+  "wheel_floor_error_mm": 0.0,
+  "wheels": 6,
+  "frames": 60
+}
