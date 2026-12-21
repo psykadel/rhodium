@@ -183,12 +183,29 @@ impl Side {
     }
 }
 
+unsafe fn upload(patch: &lid::Patch) {
+    let [x, y] = patch.at;
+    let [w, h] = patch.size;
+    glTexSubImage2D(
+        TEX,
+        0,
+        x as i32,
+        y as i32,
+        w as i32,
+        h as i32,
+        BGRA,
+        REV,
+        patch.pixels.as_ptr(),
+    );
+}
+
 pub(super) struct Orbit {
     grand: bool,
     ctx: Context,
     count: i32,
     vertices: Vec<GpuVertex>,
     sides: Vec<Side>,
+    background: Option<lid::Patch>,
     pub image: Vec<u32>,
     dirty: bool,
     rows: std::ops::Range<usize>,
@@ -261,6 +278,10 @@ impl Orbit {
                     map.pixels.as_ptr(),
                 );
             }
+            let lid = grand.then(|| lid::prepare(stage));
+            if let Some(maps) = &lid {
+                upload(&maps.isolated);
+            }
             let colours = profiles();
             glTexSubImage2D(
                 TEX,
@@ -310,6 +331,18 @@ impl Orbit {
                     } else {
                         faces.extend(tri.map(|k| k as u32 + base));
                     }
+                }
+                if let Some(prop) = lid
+                    .as_ref()
+                    .and_then(|maps| maps.props.iter().find(|prop| prop.origin == p.origin))
+                {
+                    points.extend(
+                        p.xyz
+                            .iter()
+                            .zip(&p.uv)
+                            .map(|(&xyz, &uv)| vertex(xyz, prop.coords(uv))),
+                    );
+                    continue;
                 }
                 // In the rest projection the left stay runs behind a front leg.
                 // Sample its unobscured chrome along the same cylinder axis so
@@ -363,6 +396,7 @@ impl Orbit {
                 count: faces.len() as i32,
                 vertices: Vec::new(),
                 sides,
+                background: lid.map(|maps| maps.background),
                 image: vec![0; X * Y],
                 dirty: true,
                 rows: 0..Y,
@@ -448,6 +482,15 @@ impl Orbit {
                         REV,
                         pixels[start * X..].as_ptr(),
                     );
+                    // The software fallback keeps its complete fixed image.
+                    // Restore the unobstructed projection only on GPU uploads
+                    // that touch the support, including the first full frame.
+                    if let Some(patch) = &self.background {
+                        let y = patch.at[1];
+                        if start < y + patch.size[1] && y < self.rows.end {
+                            upload(patch);
+                        }
+                    }
                     self.rows = std::ops::Range { start: Y, end: 0 };
                 }
                 self.dirty = false;

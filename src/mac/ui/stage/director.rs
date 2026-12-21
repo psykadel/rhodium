@@ -400,3 +400,7 @@ mod tests {
         assert_eq!(d.mix(), 0.);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../validation/lid.rs"]
+mod lid_views;

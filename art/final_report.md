@@ -24,6 +24,12 @@ The editable [scene](Yamaha%20C5.blend) has a raised lid with prop and hinge har
 
 ![Concert and Manual views at rest and during a chord](review/c5-poses.png)
 
+### C5 lid support
+
+The two props used to appear in the lighting projected onto the lid, strings and plate as well as on the rods themselves. When the camera turned, each surface carried a different fragment of the extra support. The [lid bake](c5_lid.py) separates the background, long prop and folded prop for both cameras. Only primary visibility changes, preserving the shadows and indirect lighting. The [renderer](../src/mac/ui/stage/lid.rs) uses the original meshes and keeps the complete fixed view for the software fallback.
+
+The [camera check](../validation/lid.rs) samples the upper support at 40 positions for each second of the 144-second yaw and tilt cycle. It checks for a continuous highlight on the shaft and a second displaced highlight on the lid while keys move. The comparison covers the full idle yaw range in 16 seconds, then shows the pivot through the Manual camera. The detail shots change the framing and magnification while keeping the same viewpoint.
+
 ## Keyboard ends
 
 Both scenes use the [same keyboard outline](keybed.py) from A0 to C8. An accidental cuts into the neighboring white keys only when that accidental exists. C8 has a single full-width top all the way back to the fallboard. Both saved-scene checks verify its outline.
@@ -92,3 +98,13 @@ For the C5, run **art/c5.py** in Blender. Render Concert and Manual at 3200 × 2
 ./build.sh test --release --bin rhodium pack_grand_light_maps -- --ignored
 ./build.sh
 ```
+
+For the lid, run **art/c5_lid.py** on the original C5 in a fresh background Blender process. Render **target/lid/layers.blend** to **target/lid/passes** with Blender Agent Studio, cameras Concert then Manual, frames 1–3, 3200 × 2000, Cycles Metal, 48 samples, final OpenImageDenoise and RGBA PNG. Keep the scene’s AgX Medium High Contrast look and −0.32 EV exposure. The six passes took about 75 seconds on an M3 with Blender 5.2.1 LTS. Run the script again on the original scene with FFmpeg on the path to pack **assets/c5-lid.rgb**.
+
+```sh
+blender --background --factory-startup --disable-autoexec --threads 2 'art/Yamaha C5.blend' --python-exit-code 1 --python art/c5_lid.py -- pack
+./build.sh test --release --bin rhodium no_second_c5_prop -- --ignored
+./build.sh test --release --bin rhodium film_c5_lid -- --ignored
+```
+
+The last command records 600 offscreen frames at 30 fps to **target/lid/orbit.mp4**. It uses the same OpenGL rendering path as the app and opens no audio device.

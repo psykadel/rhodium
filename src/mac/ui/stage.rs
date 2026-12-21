@@ -4,6 +4,7 @@
 use super::*;
 mod director;
 mod ebony;
+mod lid;
 mod orbit;
 pub(super) use director::Rig;
 const X: usize = 3200;

@@ -40,7 +40,8 @@ impl Ebony {
 }
 
 pub(super) fn prepare(stage: &mut Stage) {
-    let mut cursor = [0, Y];
+    let start = if stage.grand { lid::COLUMNS } else { 0 };
+    let mut cursor = [start, Y];
     let mut row = 0;
     for edge in &stage.edges {
         if edge.right != edge.left + 2 {
@@ -111,10 +112,10 @@ pub(super) fn prepare(stage: &mut Stage) {
             }
         }
         if cursor[0] + w > X {
-            cursor = [0, cursor[1] + row];
+            cursor = [start, cursor[1] + row];
             row = 0;
         }
-        assert!(cursor[1] + h <= HEIGHT && w <= X);
+        assert!(cursor[1] + h <= HEIGHT && cursor[0] + w <= X);
         p.ebony = Some(Ebony {
             dest: cursor,
             from: [x, y],
