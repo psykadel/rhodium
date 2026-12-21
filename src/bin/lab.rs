@@ -5,6 +5,9 @@ use std::{
     io::{BufWriter, Write},
     time::Instant,
 };
+#[path = "lab/touch.rs"]
+mod touch;
+
 const SR: usize = 44100;
 fn record(path: &str, data: &[f32]) {
     let mut w = BufWriter::new(File::create(path).unwrap());
@@ -52,7 +55,7 @@ fn bench() {
 }
 fn timing(os: usize) {
     let mut p = Instrument::solver(SR as f64, os, true);
-    for n in [1, 10, 73] {
+    for n in [1, 10, KEYS as u8] {
         p.panic();
         let mut times = Vec::new();
         let mut peak = 0f32;
@@ -64,7 +67,7 @@ fn timing(os: usize) {
                     p.strike(LOW + i, 0.85, 0.);
                 }
             }
-            if block == 150 && n == 73 {
+            if block == 150 && n == KEYS as u8 {
                 p.sustain(1.);
             }
             if block == 1200 {
@@ -87,12 +90,95 @@ fn timing(os: usize) {
 fn main() {
     match env::args().nth(1).as_deref() {
         Some("demo") => demo(),
-        Some("compare") => compare(),
+        Some("touch") => {
+            if let Err(error) = touch::report(env::args_os().nth(2)) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        Some("live") => live(),
+        Some("compare") => compare(env::args().nth(2)),
         Some("sweep") => sweep(),
         Some("takes") => takes(Quality::Live),
         _ => bench(),
     }
 }
+
+/// Unpaced callback costs, including the MIDI decoder and stereo effects.
+/// The device and OS scheduling are outside the measurement.
+fn live() {
+    use midi::{touch, Decoder, Event, Queue};
+    use studio::{Studio, LUSH};
+    let arg = |i, default| {
+        env::args()
+            .nth(i)
+            .map_or(default, |s| s.parse::<usize>().unwrap())
+    };
+    let rate = arg(2, 48000);
+    let frames = arg(3, 64);
+    let seconds = arg(4, 5);
+    assert!((32000..=192000).contains(&rate) && (1..=4096).contains(&frames));
+    assert!((1..=600).contains(&seconds));
+    let count = rate * seconds / frames;
+    let budget = 1e6 * frames as f64 / rate as f64;
+    let mut buffer = vec![[0f32; 2]; frames];
+    let chord = [36, 51, 54, 60, 65, 70, 74];
+    let all: Vec<_> = (LOW..=HIGH).collect();
+    println!("case,hz,frames,blocks,budget_us,p50_us,p99_us,worst_us,p99_percent,over_budget,peak");
+    for (name, notes, pedal) in [
+        ("idle", &chord[..0], 0),
+        ("solo", &chord[3..4], 0),
+        ("chord", &chord[..], 0),
+        ("half", &chord[..], 48),
+        ("sustain", &chord[..], 127),
+        ("all", &all[..], 127),
+        ("repeat", &all[..], 127),
+    ] {
+        let mut piano = Instrument::new(rate as f64, Quality::Live);
+        let mut studio = Studio::new(rate as f64, LUSH);
+        let queue = Queue::new();
+        let mut decoder = Decoder::default();
+        let mut times = Vec::with_capacity(count);
+        let mut peak = 0f32;
+        queue.push(0, &[176, 64, pedal]);
+        for block in 0..count {
+            let frame = block * frames;
+            // Four synchronized attacks per second in the stress case.
+            if block == 0 || (name == "repeat" && frame % (rate / 4) < frames) {
+                for &key in notes {
+                    if block != 0 {
+                        queue.push(frame as u64, &[128, key, 64]);
+                    }
+                    queue.push(frame as u64, &[144, key, 92]);
+                }
+            }
+            let start = Instant::now();
+            for (i, lr) in buffer.iter_mut().enumerate() {
+                queue.events((frame + i) as u64, &mut decoder, |event| {
+                    match event {
+                        Event::Note(k, v, a) if v > 0. => Event::Note(k, touch(v, 3), a),
+                        _ => event,
+                    }
+                    .apply(&mut piano);
+                });
+                *lr = studio.process(piano.sample());
+            }
+            times.push(start.elapsed().as_secs_f64() * 1e6);
+            for &x in std::hint::black_box(&buffer).as_flattened() {
+                assert!(x.is_finite() && x.abs() <= 1.);
+                peak = peak.max(x.abs());
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let p99 = times[count * 99 / 100];
+        let late = times.iter().filter(|&&t| t > budget).count();
+        println!(
+            "{name},{rate},{frames},{count},{budget:.1},{:.1},{p99:.1},{:.1},{:.2},{late},{peak:.4}",
+            times[count / 2], times[count - 1], 100. * p99 / budget
+        );
+    }
+}
+
 fn sweep() {
     let mut p = Instrument::new(SR as f64, Quality::Live);
     for key in LOW..=HIGH {
@@ -123,12 +209,12 @@ fn sweep() {
     }
 }
 
-fn exercise(key: u8, quality: Quality) -> Vec<f32> {
+fn exercise(key: u8, strength: f64, quality: Quality) -> Vec<f32> {
     let mut p = Instrument::new(SR as f64, quality);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(SR * 7 / 10);
     for t in 0..(SR * 7 / 10) {
         match t {
-            0 => p.strike(key, 0.95, 0.),
+            0 => p.strike(key, strength, 0.),
             7000 => {
                 p.sustain(1.);
                 p.release(key);
@@ -142,12 +228,22 @@ fn exercise(key: u8, quality: Quality) -> Vec<f32> {
     }
     out
 }
-fn compare() {
+// With a MIDI velocity, exercise every key. Keep the original seven
+// notes at their exact historical strength for comparisons across builds.
+fn compare(velocity: Option<String>) {
+    let (keys, strength): (Vec<u8>, f64) = match velocity {
+        Some(value) => {
+            let v: u8 = value.parse().expect("expected velocity 1 to 127");
+            assert!((1..=127).contains(&v));
+            ((LOW..=HIGH).collect(), v as f64 / 127.)
+        }
+        None => (vec![29, 45, 53, 62, 71, 81, 96], 0.95),
+    };
     println!("midi,interval,live_reference_residual_db,reference_fine_residual_db");
-    for k in [29, 45, 53, 62, 71, 81, 96] {
-        let live = exercise(k, Quality::Live);
-        let reference = exercise(k, Quality::Reference);
-        let fine = exercise(k, Quality::Fine);
+    for k in keys {
+        let live = exercise(k, strength, Quality::Live);
+        let reference = exercise(k, strength, Quality::Reference);
+        let fine = exercise(k, strength, Quality::Fine);
         for (which, range) in [
             ("attack", 0..3000),
             ("repeat", 9277..15435),

@@ -1,63 +1,58 @@
 //! Rhodium physical instrument, no dependencies, mono at the Stage jack.
 mod beam;
+mod damper;
 mod fork;
-use fork::Fork;
+mod harp;
+mod jack;
+mod pickup;
+use fork::{bank::Bank, Fork, WIDTH};
+use harp::Harp;
+use jack::Circuit;
+use pickup::{GROUPS, MAIN};
 use std::f64::consts::{PI, TAU};
 
-pub const LOW: u8 = 28;
-pub const HIGH: u8 = 100;
-pub const KEYS: usize = 73;
+pub const LOW: u8 = 21;
+pub const HIGH: u8 = 108;
+pub const KEYS: usize = (HIGH - LOW + 1) as usize;
+const _: () = assert!(KEYS.is_multiple_of(WIDTH));
+
+// Permit SIMD in the solver even on the baseline Intel target. Mandatory
+// fused rounding there would introduce a scalar libm call per product.
+trait MultiplyAdd {
+    fn madd(self, b: Self, c: Self) -> Self;
+}
+impl MultiplyAdd for f64 {
+    #[inline(always)]
+    fn madd(self, b: Self, c: Self) -> Self {
+        if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+            self.mul_add(b, c)
+        } else {
+            self * b + c
+        }
+    }
+}
+
+// Interpolate regulation measurements once per key when loading the instrument.
+fn interpolate<const N: usize>(rows: &[(u8, [f64; N])], key: u8) -> [f64; N] {
+    let k = key.clamp(rows[0].0, rows[rows.len() - 1].0);
+    let i = rows.partition_point(|s| s.0 < k).max(1);
+    let (a, lo) = rows[i - 1];
+    let (b, hi) = rows[i];
+    let t = (k - a) as f64 / (b - a) as f64;
+    std::array::from_fn(|j| lo[j] + t * (hi[j] - lo[j]))
+}
+
+// The measured 73-key scale still determines the positions of its
+// original notes. New tines continue at the same pitch spacing.
+fn scale_position(key: u8) -> f64 {
+    (f64::from(key) - 28.) / 72.
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Quality {
     Live,
     Reference,
     Fine,
-}
-
-struct Circuit {
-    l: f64,
-    c: f64,
-    rl: f64,
-    li: f64,
-    cv: f64,
-    prev: f64,
-    current: f64,
-    smoother: f64,
-    volume: f64,
-    bass: f64,
-}
-impl Circuit {
-    fn new(rate: f64) -> Self {
-        let series = 0.25 + 23. / 3.;
-        Self {
-            l: 2. * 0.058 * series * rate,
-            c: 2. * 47e-9 * rate,
-            rl: 180. * series + 10000.,
-            li: 0.,
-            cv: 0.,
-            prev: 0.,
-            current: 0.,
-            smoother: 1. - (-1. / (rate * 0.006)).exp(),
-            volume: 0.8,
-            bass: 1.,
-        }
-    }
-    // Trapezoidal companion circuits. Wound pickups in series-parallel,
-    // 47 nF bridged by Bass Boost, then a 10k volume pot into high Z.
-    fn step(&mut self, flux: f64, rate: f64, target: (f64, f64)) -> f64 {
-        self.volume += self.smoother * (target.0 - self.volume);
-        self.bass += self.smoother * (target.1 - self.bass);
-        let emf = (self.prev - flux) * rate;
-        self.prev = flux;
-        let rb = 250000. * (1. - self.bass).powi(3);
-        let z = rb / (1. + self.c * rb);
-        let i = (emf - self.li + z * self.cv) / (self.rl + self.l + z);
-        self.current = i;
-        let vc = z * (i - self.cv);
-        self.cv = -2. * self.c * vc - self.cv;
-        self.li = -2. * self.l * i - self.li;
-        10000. * i * self.volume * self.volume
-    }
 }
 
 // Windowed sinc post-pickup anti-alias filter, ~6 output samples of delay.
@@ -106,22 +101,28 @@ impl Decimator {
 }
 
 pub struct Instrument {
-    keys: Vec<Fork>,
+    banks: Vec<Bank>,
     attacks: [u32; KEYS],
     pedal: f64,
     rail: f64,
+    harp: Harp,
     rate: f64,
     os: usize,
     circuit: Circuit,
+    returns: [f64; GROUPS],
     decimator: Decimator,
     target: (f64, f64),
     frames: usize,
+    resting: bool,
 }
 impl Instrument {
     pub fn new(rate: f64, quality: Quality) -> Self {
         assert!((32000.0..=192000.0).contains(&rate));
         let os = match quality {
-            Quality::Live => (441000. / rate).ceil() as usize,
+            // Keep the shortest treble impacts resolved and preserve
+            // headroom for simultaneous strikes (8x at 44.1 kHz, 7x
+            // at 48 kHz). The control and feedback loops run here too.
+            Quality::Live => (320000. / rate).ceil() as usize,
             Quality::Reference => 20,
             Quality::Fine => 40,
         };
@@ -133,32 +134,46 @@ impl Instrument {
         let rate = rate * os as f64;
         Self {
             attacks: [0; KEYS],
-            keys: (LOW..=HIGH)
-                .map(|key| Fork::new(key, 1. / rate, detailed))
+            banks: (0..KEYS / WIDTH)
+                .map(|bank| {
+                    Bank::new(std::array::from_fn(|i| {
+                        Fork::new(LOW + (bank * WIDTH + i) as u8, 1. / rate, detailed)
+                    }))
+                })
                 .collect(),
             pedal: 0.,
             rail: 0.,
+            harp: Harp::new(1. / rate),
             rate,
             os,
             circuit: Circuit::new(rate),
+            returns: [0.; GROUPS],
             decimator: Decimator::new(os),
             target: (0.8, 1.),
             frames: 0,
+            resting: true,
         }
     }
     pub fn controls(&mut self, volume: f64, bass: f64) {
         self.target = (volume.clamp(0., 1.), bass.clamp(0., 1.));
     }
     pub fn strike(&mut self, key: u8, velocity: f64, acceleration: f64) {
-        if let Some(k) = self.keys.get_mut(key.wrapping_sub(LOW) as usize) {
+        let index = key.wrapping_sub(LOW) as usize;
+        if let Some(bank) = self.banks.get_mut(index / WIDTH) {
             if velocity > 0. {
-                k.strike(velocity, acceleration.clamp(-1., 1.));
+                self.resting = false;
+                bank.strike(
+                    index % WIDTH,
+                    velocity,
+                    acceleration.clamp(-1., 1.),
+                    &self.harp,
+                );
                 // A strike can begin and end between consecutive display frames.
-                let event = &mut self.attacks[(key - LOW) as usize];
+                let event = &mut self.attacks[index];
                 *event = (*event & !127).wrapping_add(128)
                     | (velocity * 127.).round().clamp(1., 127.) as u32;
             } else {
-                k.held = false;
+                bank.keys[index % WIDTH].release(acceleration);
             }
         }
     }
@@ -169,56 +184,99 @@ impl Instrument {
         self.pedal = travel.clamp(0., 1.);
     }
     pub fn all_off(&mut self) {
-        for k in &mut self.keys {
-            k.held = false;
+        for k in self.banks.iter_mut().flat_map(|b| &mut b.keys) {
+            k.release(0.);
         }
     }
     pub fn panic(&mut self) {
+        self.resting = true;
         self.pedal = 0.;
         self.rail = 0.;
-        for k in &mut self.keys {
-            k.reset();
+        self.harp.reset();
+        for bank in &mut self.banks {
+            for i in 0..WIDTH {
+                bank.clear(i);
+            }
         }
         self.circuit = Circuit::new(self.rate);
+        self.returns.fill(0.);
         self.circuit.volume = self.target.0;
         self.circuit.bass = self.target.1;
         self.decimator.history.fill(0.);
     }
     /// Physical key state and a serial with the last strike velocity in its low bits.
     pub fn key_motion(&self, i: usize) -> (bool, u32) {
-        (self.keys[i].held, self.attacks[i])
+        (self.banks[i / WIDTH].keys[i % WIDTH].held, self.attacks[i])
     }
     pub fn sounding(&self, i: usize) -> bool {
-        self.keys[i].held || (self.keys[i].active && self.keys[i].visible())
+        let bank = &self.banks[i / WIDTH];
+        let key = &bank.keys[i % WIDTH];
+        key.held || (key.active && bank.visible(i % WIDTH))
     }
     pub fn geometry(&self, i: usize) -> (f64, f64, f64) {
-        let k = &self.keys[i];
+        let k = &self.banks[i / WIDTH].keys[i % WIDTH];
         (k.hz, k.len, k.bar_hz)
     }
     #[inline]
     pub fn sample(&mut self) -> f32 {
+        // Moving the pedal before the first strike changes damper
+        // clearance, but a stationary harp produces no flux change.
+        if self.resting {
+            for key in self.banks.iter_mut().flat_map(|b| &mut b.keys) {
+                key.rest_pedal(self.pedal, self.os);
+            }
+            self.circuit.volume = self.target.0;
+            self.circuit.bass = self.target.1;
+            return 0.;
+        }
         for _ in 0..self.os {
-            let mut flux = 0.;
+            let mut flux = [0.; 2];
             let mut sum = 0.;
-            for k in &mut self.keys {
-                if k.active || self.pedal > 0. {
-                    if !k.active && self.rail.abs() > 0.0001 {
-                        k.active = true;
-                    }
-                    flux += k.step(self.pedal, self.rail, self.circuit.current);
-                    sum += k.velocity();
+            let mut returns = [0.; GROUPS];
+            for section in &mut self.banks {
+                if self.pedal == 0. && !section.keys.iter().any(|k| k.active) {
+                    continue;
+                }
+                let drive = std::array::from_fn(|i| {
+                    let group = section.groups[i];
+                    self.circuit.current[usize::from(group >= MAIN)] - self.returns[group]
+                });
+                let (values, branch, velocities) =
+                    section.step(self.pedal, self.rail, drive, &mut self.harp);
+                // Keep the two electrical strings and the parallel branches
+                // independent of how the mechanical solve is grouped.
+                for i in 0..WIDTH {
+                    let group = section.groups[i];
+                    flux[usize::from(group >= MAIN)] += values[i];
+                    returns[group] += branch[i];
+                    sum += velocities[i];
                 }
             }
+            self.returns = returns;
             self.rail = sum / KEYS as f64;
-            let jack = self.circuit.step(flux, self.rate, self.target);
+            let [main, treble] = self.harp.step(self.circuit.current);
+            flux[0] += main;
+            flux[1] += treble;
+            let jack = self.circuit.step(flux, self.target);
             self.decimator.push(jack);
         }
         self.frames += 1;
         if self.frames & 1023 == 0 && self.pedal == 0. {
-            for k in &mut self.keys {
-                if k.active && !k.held && k.quiet() {
-                    k.reset();
+            let harp_at_rest = self.harp.rest_if_quiet();
+            let mut still = true;
+            for section in &mut self.banks {
+                for i in 0..WIDTH {
+                    let k = &section.keys[i];
+                    if k.active && !k.held && section.quiet(i) {
+                        section.clear(i);
+                    }
+                    still &= !section.keys[i].active;
                 }
+            }
+            // Wait for the last change of linkage and the jack's
+            // electrical transient, including the decimator tail.
+            if harp_at_rest && still && self.circuit.quiet() {
+                self.panic();
             }
         }
         let out = self.decimator.read() * 0.48;
@@ -234,13 +292,15 @@ impl Instrument {
     }
 }
 pub mod midi;
+pub mod studio;
 
 #[cfg(feature = "calibration")]
 impl Instrument {
     /// Reduce a measurement run to one fork. Called only by the offline fitter.
     pub fn trial(&mut self, key: u8, offset: f64, ratio: f64) {
-        self.keys.truncate(1);
-        self.keys[0] = Fork::configured(key, 1. / self.rate, true, Some((offset, ratio)));
+        self.banks.truncate(1);
+        let setup = Fork::configured(key, 1. / self.rate, true, Some((offset, ratio)));
+        self.banks[0] = Bank::new(std::array::from_fn(|_| setup.clone()));
     }
 }
 
@@ -259,7 +319,7 @@ mod tests {
     #[test]
     fn range_pitch_and_dynamics() {
         let mut p = Instrument::new(44100., Quality::Live);
-        for key in [0, 27, 101, 127] {
+        for key in [0, LOW - 1, HIGH + 1, 127] {
             p.strike(key, 1., 0.);
         }
         assert_eq!(rms(&mut p, 100), 0.);
@@ -280,6 +340,53 @@ mod tests {
             }
         }
     }
+    #[test]
+    #[ignore = "renders 11,176 strikes at each live rate"]
+    fn all_midi_velocities_increase_the_sounded_level() {
+        for rate in [44100, 48000] {
+            let mut p = Instrument::new(rate as f64, Quality::Live);
+            for key in LOW..=HIGH {
+                let mut previous = 0.;
+                for velocity in 1..=127 {
+                    p.panic();
+                    p.strike(key, velocity as f64 / 127., 0.);
+                    // Compare energy from 10 to 200 ms, without
+                    // normalizing the individual notes.
+                    rms(&mut p, rate / 100);
+                    let level = rms(&mut p, 19 * rate / 100);
+                    assert!(
+                        level > previous,
+                        "{rate} Hz, key {key}, velocity {velocity}"
+                    );
+                    previous = level;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pedal_can_catch_a_partially_damped_note() {
+        let mut p = Instrument::new(44100., Quality::Live);
+        let mut catch = |delay, travel| {
+            p.panic();
+            p.strike(62, 0.78, 0.);
+            rms(&mut p, 6615);
+            p.release(62);
+            for _ in 0..delay {
+                p.sample();
+            }
+            p.sustain(travel);
+            rms(&mut p, 4410 - delay);
+            rms(&mut p, 2205)
+        };
+        let held = catch(0, 1.);
+        let early = catch(882, 1.);
+        let late = catch(2646, 1.);
+        let partial = catch(0, 0.5);
+        assert!(held > early && early > 5. * late);
+        assert!(held > partial && partial > late);
+    }
+
     #[test]
     fn damping_and_restrike() {
         let mut p = Instrument::new(48000., Quality::Live);
@@ -316,6 +423,53 @@ mod tests {
         assert_eq!(rms(&mut p, 500), 0.);
     }
     #[test]
+    fn silent_pedal_travel_matches_the_full_solver() {
+        let mut idle = Instrument::new(44100., Quality::Live);
+        let mut running = Instrument::new(44100., Quality::Live);
+        running.resting = false;
+        for travel in [0.47, 1., 0.62] {
+            for p in [&mut idle, &mut running] {
+                p.sustain(travel);
+                assert_eq!(rms(p, 300), 0.);
+            }
+        }
+        assert!(idle.resting);
+        for p in [&mut idle, &mut running] {
+            p.strike(45, 0.85, 0.);
+        }
+        for _ in 0..2400 {
+            assert_eq!(idle.sample(), running.sample());
+        }
+        idle.sustain(0.);
+        idle.release(45);
+        rms(&mut idle, 4 * 44100);
+        assert!(idle.resting);
+        assert_eq!(rms(&mut idle, 128), 0.);
+        idle.strike(62, 0.8, 0.);
+        assert!(rms(&mut idle, 512) > 0.001);
+    }
+    #[test]
+    fn live_attack_tracks_finer_time_steps() {
+        for rate in [44100., 48000.] {
+            let mut live = Instrument::new(rate, Quality::Live);
+            let mut fine = Instrument::new(rate, Quality::Reference);
+            for key in [21, 29, 62, 71, 100, 108] {
+                for p in [&mut live, &mut fine] {
+                    p.panic();
+                    p.strike(key, 0.95, 0.);
+                }
+                let (mut difference, mut energy) = (0., 0.);
+                for _ in 0..3000 {
+                    let y = fine.sample() as f64;
+                    difference += (live.sample() as f64 - y).powi(2);
+                    energy += y * y;
+                }
+                // At least 60 dB below the higher-rate attack.
+                assert!(difference < 1e-6 * energy, "rate {rate}, key {key}");
+            }
+        }
+    }
+    #[test]
     fn passive_controls() {
         let mut p = Instrument::new(44100., Quality::Live);
         let mut volume = |v, b| {
@@ -334,7 +488,7 @@ mod tests {
     fn stability_at_supported_rates() {
         for rate in [32000., 44100., 48000., 88200., 96000., 192000.] {
             let mut p = Instrument::new(rate, Quality::Live);
-            for key in [28, 51, 64, 85, 100] {
+            for key in [21, 28, 51, 64, 85, 96, 100, 108] {
                 p.panic();
                 p.strike(key, 1., 1.);
                 assert!(rms(&mut p, (0.075 * rate) as usize) > 1e-4);

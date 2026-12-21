@@ -12,6 +12,8 @@ pedals=sorted([o for o in sc.objects if 'angle' in o and 'midi' not in o],key=la
 wheels=[o for o in sc.objects if o.name.startswith('Brass wheel')]
 assert [o['midi'] for o in keys]==list(range(21,109))
 assert len({o.data for o in keys})==88
+# C8 must be full width from the lip back to the fallboard.
+assert len(keys[-1].data.vertices)==8 and len(keys[0].data.vertices)==12
 assert len(pedals)==3 and len(wheels)==6
 assert not [o for o in sc.objects if o.type=='FONT']
 for name in ['Concert','Manual','Belly','Lyre']:

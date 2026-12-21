@@ -7,8 +7,10 @@ import json, mathutils
 sc=bpy.context.scene
 objs=sc.objects
 keys=sorted([o for o in objs if 'midi' in o],key=lambda o:o['midi'])
-assert [o['midi'] for o in keys]==list(range(28,101))
-assert len({o.data for o in keys})==73
+assert [o['midi'] for o in keys]==list(range(21,109))
+assert len({o.data for o in keys})==88
+# C8 must be full width from the lip back to the fallboard.
+assert len(keys[-1].data.vertices)==8 and len(keys[0].data.vertices)==12
 assert not [o for o in objs if o.type=='FONT']
 assert all(o.name in objs for o in [objs['Keyboard'],objs['Stage']])
 feet=[o for o in objs if o.name.startswith('Foot ')]+[objs['Pedal sole']]
@@ -48,7 +50,7 @@ for n in range(1,31):
  assert active==([] if n in (1,30) else [40,52,56,59,63,66]),(n,active)
  for k in keys:
   assert -.00001<=k.rotation_euler.x<k['angle']+.00001
- motion.append([clearance,*ends,keys[24].rotation_euler.x])
+ motion.append([clearance,*ends,keys[52-21].rotation_euler.x])
 assert all(abs(a-b)<1e-6 for a,b in zip(motion[0],motion[-1]))
 assert all(motion[i][0]>=motion[i+1][0] for i in range(5))
 assert all(motion[i][0]<=motion[i+1][0] for i in range(23,29))

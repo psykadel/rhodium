@@ -1,7 +1,7 @@
 {
-  "objects": 515,
-  "triangles": 419104,
-  "keys": 73,
+  "objects": 530,
+  "triangles": 400224,
+  "keys": 88,
   "cameras": [
     "Stage",
     "Keyboard"

@@ -88,10 +88,18 @@ impl Context {
 type GpuVertex = [f32; 7];
 fn vertex([x, y, z]: Vertex, [u, v, recip]: Vertex) -> GpuVertex {
     let d = 1. / recip;
-    [x, y, z, d * u / X as f32, d * v / Y as f32, 0., d]
+    [
+        x,
+        y,
+        z,
+        d * u / X as f32,
+        d * v / ATLAS_HEIGHT as f32,
+        0.,
+        d,
+    ]
 }
 impl Camera {
-    fn world(&self, [x, y, q]: Vertex) -> Vertex {
+    pub(super) fn world(&self, [x, y, q]: Vertex) -> Vertex {
         let m = &self.0;
         let d = q.recip();
         let u = (x - 0.5 * X as f32) * d / (X as f32 * m[12]) - m[3];
@@ -128,16 +136,67 @@ impl Camera {
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
     }
 }
+// The narrow sides of a key project to less than a pixel at some angles.
+// Re-projecting that line across an exposed face produces bands. Use a
+// continuous reflection and shadow profile, indexed by height above the
+// adjacent white key. Keep the bevels and keytops in their Cycles material.
+struct Side {
+    point: usize,
+    neighbour: usize,
+    row: f32,
+}
+
+const SIDE_ROWS: usize = 2;
+const ATLAS_HEIGHT: usize = ebony::HEIGHT + SIDE_ROWS;
+fn profiles() -> [[u32; 64]; SIDE_ROWS] {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|x| {
+            let above = x as f32 - 36.;
+            let light = 1. - (-above.max(0.) * 0.32).exp();
+            if row == 0 {
+                blend(0xff403831, 0xffc9c0b2, light)
+            } else {
+                // A soft reflection of the adjacent pale key.
+                let band = (-(above - 4.).powi(2) / 28.).exp();
+                blend(0xff11100f, 0xff39342e, (0.40 + 0.60 * band) * light)
+            }
+        })
+    })
+}
+impl Side {
+    fn adjacent(stage: &Stage, i: usize, tri: Face) -> Option<usize> {
+        let part = stage.parts.get(i).filter(|_| i < KEYS)?;
+        let positions = tri.map(|k| part.xyz[k]);
+        let span = |axis: usize| {
+            let [a, b, c] = positions.map(|v| v[axis]);
+            a.max(b).max(c) - a.min(b).min(c)
+        };
+        if span(2) < 0.02 || span(1) < 0.012 || span(0) > 0.002 {
+            return None;
+        }
+        let direction = if positions[0][0] < part.centre { -1 } else { 1 };
+        let mut j = i.checked_add_signed(direction)?;
+        if j < KEYS && stage.parts[j].ebony.is_some() {
+            j = j.checked_add_signed(direction)?;
+        }
+        (j < KEYS).then_some(j)
+    }
+}
+
 pub(super) struct Orbit {
+    grand: bool,
     ctx: Context,
     count: i32,
     vertices: Vec<GpuVertex>,
+    sides: Vec<Side>,
     pub image: Vec<u32>,
     dirty: bool,
     rows: std::ops::Range<usize>,
 }
 impl Orbit {
-    pub fn new(cam: &Camera, grand: bool) -> Option<Self> {
+    pub fn new(stage: &Stage) -> Option<Self> {
+        let cam = &stage.cam;
+        let grand = stage.grand;
         unsafe {
             let mut fmt = null_mut();
             let mut n = 0;
@@ -178,7 +237,42 @@ impl Orbit {
             ] {
                 glTexParameteri(TEX, k, v);
             }
-            glTexImage2D(TEX, 0, 0x8058, X as i32, Y as i32, 0, BGRA, REV, null());
+            glTexImage2D(
+                TEX,
+                0,
+                0x8058,
+                X as i32,
+                ATLAS_HEIGHT as i32,
+                0,
+                BGRA,
+                REV,
+                null(),
+            );
+            for map in stage.parts.iter().filter_map(|p| p.ebony.as_ref()) {
+                glTexSubImage2D(
+                    TEX,
+                    0,
+                    map.dest[0] as i32,
+                    map.dest[1] as i32,
+                    map.size[0] as i32,
+                    map.size[1] as i32,
+                    BGRA,
+                    REV,
+                    map.pixels.as_ptr(),
+                );
+            }
+            let colours = profiles();
+            glTexSubImage2D(
+                TEX,
+                0,
+                0,
+                ebony::HEIGHT as i32,
+                64,
+                SIDE_ROWS as i32,
+                BGRA,
+                REV,
+                colours.as_ptr().cast(),
+            );
             glEnable(TEX);
             glEnable(0xb71);
             glEnableClientState(0x8074);
@@ -187,17 +281,48 @@ impl Orbit {
             let mut r = Reader(&(if grand { C5 } else { SCENE })[4 + 2 * 13 * 4..]);
             let mut points = Vec::new();
             let mut faces = Vec::new();
-            for id in 0..r.int() {
+            // Side faces use separate texture coordinates at shared
+            // vertices. Keep their duplicates at the end of the dynamic
+            // vertex block so static geometry stays resident.
+            let mobile: usize = stage.parts.iter().map(|p| p.xyz.len()).sum();
+            let mut sides = Vec::new();
+            for i in 0..r.int() {
+                if i == stage.parts.len() {
+                    points.resize(mobile + sides.len(), [0.; 7]);
+                }
                 let p = Part::read(&mut r, cam);
                 let base = points.len() as u32;
                 for tri in p.faces {
-                    faces.extend(tri.map(|i| i as u32 + base));
+                    if let Some(neighbour) = Side::adjacent(stage, i, tri) {
+                        let row = if stage.parts[i].ebony.is_some() {
+                            1.5
+                        } else {
+                            0.5
+                        };
+                        for k in tri {
+                            faces.push((mobile + sides.len()) as u32);
+                            sides.push(Side {
+                                point: base as usize + k,
+                                neighbour,
+                                row,
+                            });
+                        }
+                    } else {
+                        faces.extend(tri.map(|k| k as u32 + base));
+                    }
                 }
                 // In the rest projection the left stay runs behind a front leg.
                 // Sample its unobscured chrome along the same cylinder axis so
                 // turning the piano cannot paint the foreground leg on the stay.
-                if !grand && id == 95 && p.xyz.len() == 256 {
-                    let axis = [0.4849f32, -0.014, 0.537];
+                if !grand
+                    && p.centre < -0.1
+                    && p.xyz.len() == 256
+                    && p.xyz
+                        .iter()
+                        .any(|v| v[0] < -0.60 && v[1] > 0.2 && v[2] < 0.1)
+                    && p.xyz.iter().any(|v| v[0] > -0.06 && v[2] > 0.6)
+                {
+                    let axis = [0.5911f32, -0.014, 0.537];
                     for xyz in p.xyz {
                         let u = if xyz[2] < 0.3 { 0. } else { 1. };
                         let offset = 0.10 - 0.86 * u;
@@ -233,9 +358,11 @@ impl Orbit {
                 return None;
             }
             Some(Self {
+                grand,
                 ctx,
                 count: faces.len() as i32,
                 vertices: Vec::new(),
+                sides,
                 image: vec![0; X * Y],
                 dirty: true,
                 rows: 0..Y,
@@ -271,14 +398,35 @@ impl Orbit {
             if self.dirty {
                 self.vertices.clear();
                 for (i, p) in parts.iter().enumerate() {
-                    let rest = rest(parts.len() == PARTS, i);
-                    if travel[i] == rest {
+                    let rest = rest(self.grand, i);
+                    if let Some(map) = &p.ebony {
+                        self.vertices
+                            .extend(p.uv.iter().enumerate().map(|(k, &uv)| {
+                                let xyz = if travel[i] == rest {
+                                    p.xyz[k]
+                                } else {
+                                    cam.world(p.posed[k])
+                                };
+                                vertex(xyz, map.coords(uv))
+                            }));
+                    } else if travel[i] == rest {
                         self.vertices
                             .extend(p.xyz.iter().zip(&p.uv).map(|(&pos, &uv)| vertex(pos, uv)));
                     } else {
                         self.vertices
                             .extend(p.posed.iter().map(|&uv| vertex(cam.world(uv), uv)));
                     }
+                }
+                let top = if self.grand { 0.743 } else { 0.729 };
+                for side in &self.sides {
+                    let [x, y, z, ..] = self.vertices[side.point];
+                    let i = side.neighbour;
+                    let t = travel[i];
+                    let angle = parts[i].amount * t * t * (3. - 2. * t);
+                    let neighbour_z = top + angle * (y - parts[i].origin[1]);
+                    let u = 36.5 + (z - neighbour_z) * 1000.;
+                    let uv = [u.clamp(0.5, 63.5), ebony::HEIGHT as f32 + side.row, 1.];
+                    self.vertices.push(vertex([x, y, z], uv));
                 }
                 glBufferSubData(
                     ARRAY,

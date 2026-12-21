@@ -1,6 +1,8 @@
 //! Custom AppKit view, native typography and Core Graphics, on the main thread.
 use super::*;
 use paint::*;
+use rhodium::studio::Room;
+use settings::{Preset, Settings};
 use std::{
     cell::RefCell,
     mem::transmute,
@@ -162,10 +164,69 @@ impl Route {
     }
 }
 const USB_CONNECTED: &str = "USB Piano Connected";
+// All positions below use the same panel coordinates for drawing and input.
+const INPUT_Y: f64 = 82.;
 const INPUT_SEGMENTS: [(f64, Input, &str); 2] = [
-    (-66., Input::Midi, "MIDI"),
-    (66., Input::Keyboard, "Keyboard"),
+    (-171., Input::Midi, "MIDI"),
+    (-70., Input::Keyboard, "Keyboard"),
 ];
+const DIALS: [(f64, &str); 4] = [
+    (-174., "Preamp"),
+    (-58., "Modulation"),
+    (58., "Delay"),
+    (174., "Reverb"),
+];
+const DIAL_Y: f64 = -60.;
+const AMBIENCE_X: f64 = 157.;
+const ROOM_X: f64 = -73.;
+const ROOM_WIDTH: f64 = 100.;
+const ROOMS: [(f64, Room, &str); 3] = [
+    (ROOM_X - ROOM_WIDTH, Room::Studio, "Studio"),
+    (ROOM_X, Room::Recital, "Recital"),
+    (ROOM_X + ROOM_WIDTH, Room::ConcertHall, "Concert Hall"),
+];
+const FEEL_Y: f64 = 199.;
+const FEEL_SWITCH_X: f64 = 96.;
+const TOUCH_CENTRE: f64 = 121.;
+const TOUCH_STEP: f64 = 22.;
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Hardware(usize, f64, u32),
+    Studio(usize, f64, u16),
+    Ambience(f64, u16),
+    Touch,
+}
+struct PanelLayout {
+    origin: Point,
+    scale: f64,
+    top: f64,
+    bottom: f64,
+}
+impl PanelLayout {
+    fn new(bounds: Rect, page: Page) -> Self {
+        let top = if page.playable() { -180. } else { -29. };
+        let bottom = if page == Page::Rhodes { 228. } else { 180. };
+        let height = bottom - top;
+        let scale = ((bounds.s.h - 16.) / height).min(1.);
+        let origin = pt(
+            bounds.s.w / 2.,
+            bounds.s.h / 2. - (top + bottom) / 2. * scale,
+        );
+        Self {
+            origin,
+            scale,
+            top,
+            bottom,
+        }
+    }
+    fn local(&self, p: Point) -> Point {
+        pt(
+            (p.x - self.origin.x) / self.scale,
+            (p.y - self.origin.y) / self.scale,
+        )
+    }
+}
 struct State {
     stage: Option<Rig>,
     display_linked: bool,
@@ -188,7 +249,8 @@ struct State {
     status: String,
     sleeping: bool,
     settings: bool,
-    drag: Option<(usize, f64, u32)>,
+    panel: Settings,
+    drag: Option<Drag>,
     key: Option<u8>,
     typed: [bool; 13],
     last: Instant,
@@ -219,6 +281,7 @@ impl State {
             status: "Waiting for Audio".into(),
             sleeping: false,
             settings: false,
+            panel: Settings::default(),
             drag: None,
             key: None,
             typed: [false; 13],
@@ -231,6 +294,8 @@ impl State {
         self.key = None;
         self.typed.fill(false);
         self.session = None;
+        self.panel.checkpoint();
+        self.panel.connect(None);
         self.beat = 0;
     }
     fn open(&mut self) -> Result<()> {
@@ -267,7 +332,14 @@ impl State {
         };
         self.status = "Opening audio…".into();
         if let Some(c) = &self.client {
-            self.session = Some(Session::open(c, midi, output, managed)?);
+            self.panel.connect(midi.as_ref().map(Device::profile));
+            self.session = Some(Session::open(
+                c,
+                midi,
+                output,
+                managed,
+                self.panel.controls.clone(),
+            )?);
             self.seen = Instant::now();
             self.beat = 0;
         }
@@ -297,6 +369,7 @@ impl State {
         }
         let mut redraw = false;
         if self.last.elapsed() > Duration::from_millis(1100) {
+            self.panel.checkpoint();
             self.scan();
             redraw = true;
         }
@@ -443,6 +516,29 @@ impl State {
             stage.toggle();
         }
     }
+    // The panel has no text fields. Keep the Mac keys playable while
+    // adjusting a dial, using the same input path as the on-screen keys.
+    fn play_key(&mut self, code: u16, pressed: bool, queue: &Queue) -> bool {
+        let Some(i) = [0, 13, 1, 14, 2, 3, 17, 5, 16, 4, 32, 38, 40]
+            .iter()
+            .position(|&k| k == code)
+        else {
+            return false;
+        };
+        if self.typed[i] != pressed
+            && (!pressed || (self.page.playable() && self.input == Input::Keyboard))
+        {
+            self.typed[i] = pressed;
+            let note = 60 + i as u8;
+            let event = if pressed {
+                [144, note, 84]
+            } else {
+                [128, note, 64]
+            };
+            queue.push(0, &event);
+        }
+        true
+    }
     fn untype(&mut self) {
         for (i, down) in self.typed.iter_mut().enumerate() {
             if *down {
@@ -465,22 +561,107 @@ impl State {
             }
         }
     }
+    fn set_touch(&mut self, x: f64) {
+        let step = ((x - TOUCH_CENTRE) / TOUCH_STEP).round().clamp(-4., 4.) as i8;
+        self.panel.set_touch(self.page == Page::Grand, step);
+    }
+    fn panel_press(&mut self, p: Point, bounds: Rect) {
+        let layout = PanelLayout::new(bounds, self.page);
+        let Point { x, y } = layout.local(p);
+        self.drag = None;
+        if x.abs() > 256.
+            || y < layout.top
+            || y > layout.bottom
+            || (x - 221.).hypot(y - layout.top - 36.) <= 18.
+        {
+            self.settings = false;
+            self.panel.checkpoint();
+        } else if (y - INPUT_Y).abs() <= 19. && (x + 120.5).abs() <= 104. {
+            let input = if x < -120.5 {
+                Input::Midi
+            } else {
+                Input::Keyboard
+            };
+            if self.requested != Some(input) {
+                self.requested = Some(input);
+                self.input = input;
+                self.lift();
+                self.untype();
+                self.scan();
+            }
+        } else if (x - TOUCH_CENTRE).abs() <= 105.
+            && (y - 105.).abs() < 20.
+            && self.panel.connected()
+            && self
+                .panel
+                .automatic_touch(self.page == Page::Grand)
+                .is_none()
+        {
+            self.drag = Some(Drag::Touch);
+            self.set_touch(x);
+        } else if self.page == Page::Grand {
+            if (x - AMBIENCE_X).hypot(y - DIAL_Y) < 44. {
+                self.drag = Some(Drag::Ambience(p.y, self.panel.controls.ambience().1));
+            } else if (y - DIAL_Y).abs() <= 19. {
+                if let Some(&(_, room, _)) = ROOMS
+                    .iter()
+                    .find(|(cx, ..)| (x - cx).abs() <= ROOM_WIDTH / 2.)
+                {
+                    self.panel.set_ambience(room, room.amount());
+                }
+            }
+        } else if self.page == Page::Rhodes {
+            if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
+                self.panel.toggle_feel();
+            } else if (y + 144.).abs() <= 19. && x.abs() <= 91. {
+                self.panel
+                    .select(if x < 0. { Preset::Lush } else { Preset::Dry });
+            } else if let Some(i) = DIALS
+                .iter()
+                .position(|(cx, _)| (x - cx).hypot(y - DIAL_Y) < 44.)
+            {
+                self.drag = Some(Drag::Studio(i, p.y, self.panel.controls.levels()[i]));
+            }
+        }
+    }
+    fn reset_drag(&mut self) {
+        match self.drag {
+            Some(Drag::Studio(i, ..)) => self.panel.turn(i, self.panel.preset.levels()[i]),
+            Some(Drag::Ambience(..)) => {
+                let (room, _) = self.panel.controls.ambience();
+                self.panel.set_ambience(room, room.amount());
+            }
+            Some(Drag::Touch) => {
+                let grand = self.page == Page::Grand;
+                self.panel.set_touch(grand, self.panel.default_touch(grand));
+            }
+            _ => return,
+        }
+        self.drag = None;
+    }
+    fn dragging(&mut self, p: Point, b: Rect) -> bool {
+        let dial =
+            |y: f64, base: u16| (f64::from(base) + 6. * (y - p.y)).round().clamp(0., 1000.) as u16;
+        match self.drag {
+            Some(Drag::Hardware(i, y, base)) => knob(i).store(
+                (base as f64 + 6. * (y - p.y)).clamp(0., 1000.) as u32,
+                Relaxed,
+            ),
+            Some(Drag::Studio(i, y, base)) => self.panel.turn(i, dial(y, base)),
+            Some(Drag::Ambience(y, base)) => {
+                self.panel
+                    .set_ambience(self.panel.controls.ambience().0, dial(y, base));
+            }
+            Some(Drag::Touch) => self.set_touch(PanelLayout::new(b, self.page).local(p).x),
+            None => return false,
+        }
+        true
+    }
     fn overlay_click(&mut self, p: Point, b: Rect) -> bool {
         let x = p.x - b.s.w * 0.5;
         let y = p.y - b.s.h * 0.5;
         if self.settings {
-            if (y - 4.).abs() <= 21. && x.abs() <= 132. {
-                let input = if x < 0. { Input::Midi } else { Input::Keyboard };
-                if self.requested != Some(input) {
-                    self.requested = Some(input);
-                    self.input = input;
-                    self.lift();
-                    self.untype();
-                    self.scan();
-                }
-            } else if x.abs() > 154. || y.abs() > 79. || (x - 129.).hypot(y + 51.) < 17. {
-                self.settings = false;
-            }
+            self.panel_press(p, b);
             return true;
         }
         if self.alpha > 0.02 && (13. ..56.).contains(&p.y) && x.abs() < 174. {
@@ -560,25 +741,31 @@ extern "C" fn mouse(v: Id, action: Id, e: Id) {
             if action == sel!("mouseUp:") {
                 s.lift();
                 s.drag = None;
+                if s.settings {
+                    s.panel.checkpoint();
+                }
                 return;
             }
-            if let Some((i, y, base)) = s.drag {
-                knob(i).store(
-                    (base as f64 + 6. * (y - p.y)).clamp(0., 1000.) as u32,
-                    Relaxed,
-                );
+            if s.dragging(p, b) {
                 return;
             }
             let down = action == sel!("mouseDown:");
             if down && s.overlay_click(p, b) {
+                if msg!(isize, e, "clickCount") == 2 {
+                    s.reset_drag();
+                }
                 return;
             }
             if !s.page.playable() || s.settings {
                 return;
             }
             match s.stage.as_ref().and_then(|stage| stage.pick(p, b)) {
-                Some(i @ (74 | 75)) if down && s.page == Page::Rhodes => {
-                    s.drag = Some((i - 74, p.y, knob(i - 74).load(Relaxed)))
+                Some(i @ (stage::LEVEL | stage::BOOST)) if down && s.page == Page::Rhodes => {
+                    s.drag = Some(Drag::Hardware(
+                        i - stage::LEVEL,
+                        p.y,
+                        knob(i - stage::LEVEL).load(Relaxed),
+                    ))
                 }
                 Some(i) if down || s.key.is_some() => match s.page {
                     Page::Grand if i < GRAND_KEYS => s.press(21 + i as u8),
@@ -599,33 +786,14 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
             if action == sel!("keyDown:") || action == sel!("keyUp:") {
                 let key = msg!(u16, e, "keyCode");
                 let pressed = action == sel!("keyDown:");
-                if let Some(i) = [0, 13, 1, 14, 2, 3, 17, 5, 16, 4, 32, 38, 40]
-                    .iter()
-                    .position(|&k| k == key)
-                {
-                    if s.typed[i] != pressed
-                        && (!pressed || (!s.settings && s.page.playable() && s.input==Input::Keyboard))
-                    {
-                        s.typed[i] = pressed;
-                        MOUSE.push(
-                            0,
-                            &[
-                                if pressed { 144 } else { 128 },
-                                60 + i as u8,
-                                if pressed { 84 } else { 64 },
-                            ],
-                        );
-                    }
-                    return;
-                }
-                if !pressed {
+                if s.play_key(key, pressed, &MOUSE) || !pressed {
                     return;
                 }
                 match key {
                     18 => s.choose(false),
                     19 => s.choose(true),
                     20 => s.local(),
-                    53 if s.settings => s.settings = false,
+                    53 if s.settings => {s.drag = None; s.settings = false; s.panel.checkpoint();},
                     53 if s.page == Page::Library => s.choose(false),
                     53=>{
                        let win=obj!(v,"window");
@@ -918,6 +1086,7 @@ pub fn run() {
                 | "--progress"
                 | "--grand"
                 | "--grand-menu"
+                | "--grand-settings"
                 | "--grand-playing"
                 | "--tracking"
                 | "--local"
@@ -1005,6 +1174,7 @@ pub fn run() {
             send!(view,"performSelector:withObject:afterDelay:",Id=>sel!("verifyScreen:"),Id=>null_mut(),f64=>4.0);
         } else {
             STATE.with_borrow_mut(|s| {
+                s.panel = Settings::open();
                 s.client = Some(Client::open());
                 s.scan();
             });
@@ -1017,6 +1187,32 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audition_from_settings_keeps_the_panel_open_and_ignores_key_repeat() {
+        let mut state = State::new();
+        let q = Queue::new();
+        state.settings = true;
+        assert!(state.play_key(0, true, &q));
+        state.panel.select(Preset::Dry);
+        assert!(state.play_key(0, true, &q));
+        state.panel.turn(1, 320);
+        assert!(state.play_key(0, false, &q));
+        assert!(state.settings && !state.typed[0]);
+        state.input = Input::Midi;
+        state.play_key(0, true, &q);
+        state.input = Input::Keyboard;
+        state.page = Page::Local;
+        state.play_key(0, true, &q);
+        assert!(!state.play_key(53, true, &q));
+        let mut velocities = vec![];
+        q.events(1, &mut Decoder::default(), |event| match event {
+            Event::Note(60, v, _) => velocities.push(v),
+            _ => panic!("unexpected keyboard event"),
+        });
+        assert_eq!(velocities, [84. / 127., 0.]);
+        assert_eq!(state.panel.controls.touch.count(), 0);
+    }
+
     #[test]
     fn selector_and_inactivity() {
         let mut s = State::new();
@@ -1098,14 +1294,95 @@ mod tests {
         assert!(matched(&d, std::slice::from_ref(&d)).is_none());
     }
     #[test]
+    fn controls_match_the_faceplate_in_a_small_window_and_full_size() {
+        for b in [rect(0., 0., 784., 280.), rect(0., 0., W, H)] {
+            let mut s = State::new();
+            s.settings = true;
+            s.panel.connect(Some((77, 3)));
+            let layout = PanelLayout::new(b, Page::Rhodes);
+            let at = |x: f64, y: f64| {
+                pt(
+                    layout.origin.x + x * layout.scale,
+                    layout.origin.y + y * layout.scale,
+                )
+            };
+            assert!(at(0., -180.).y >= 0. && at(0., layout.bottom).y <= b.s.h);
+            assert!(s.panel.replicating());
+            s.overlay_click(at(FEEL_SWITCH_X, FEEL_Y), b);
+            assert!(!s.panel.replicating() && s.settings);
+            s.overlay_click(at(99., 105.), b);
+            assert_eq!(s.panel.touch(false), -1);
+            s.overlay_click(at(-70., FEEL_Y), b);
+            assert!(s.panel.replicating() && s.settings);
+            s.overlay_click(at(209., 105.), b);
+            assert!(!s.dragging(at(33., 105.), b));
+            s.reset_drag();
+            assert_eq!(s.panel.touch(false), -1);
+            s.overlay_click(at(FEEL_SWITCH_X, FEEL_Y), b);
+            assert_eq!(s.panel.touch(false), -1);
+            s.overlay_click(at(44., -144.), b);
+            assert_eq!(s.panel.controls.levels(), rhodium::studio::DRY);
+            for (i, (x, _)) in DIALS.into_iter().enumerate() {
+                s.overlay_click(at(x, DIAL_Y), b);
+                assert!(s.dragging(at(x, DIAL_Y - 50.), b));
+                assert!(s.panel.controls.levels()[i] > 0);
+                s.reset_drag();
+                assert_eq!(s.panel.controls.levels(), rhodium::studio::DRY);
+            }
+            s.overlay_click(at(-44., -144.), b);
+            assert_eq!(s.panel.controls.levels(), rhodium::studio::LUSH);
+            s.overlay_click(at(33., 105.), b);
+            assert_eq!(s.panel.touch(false), -4);
+            s.dragging(at(290., 105.), b);
+            assert_eq!(s.panel.touch(false), 4);
+            s.reset_drag();
+            assert_eq!(s.panel.touch(false), 3);
+            s.overlay_click(at(FEEL_SWITCH_X, FEEL_Y), b);
+            assert!(s.panel.replicating());
+            s.overlay_click(at(221., -144.), b);
+            assert!(!s.settings);
+            s.settings = true;
+            s.page = Page::Grand;
+            let compact = PanelLayout::new(b, s.page);
+            let at = |x: f64, y: f64| {
+                pt(
+                    compact.origin.x + x * compact.scale,
+                    compact.origin.y + y * compact.scale,
+                )
+            };
+            for (x, room, _) in ROOMS {
+                s.overlay_click(at(x, DIAL_Y), b);
+                assert_eq!(s.panel.controls.ambience(), (room, room.amount()));
+                s.overlay_click(at(AMBIENCE_X, DIAL_Y), b);
+                assert!(s.dragging(at(AMBIENCE_X, DIAL_Y + 350.), b));
+                assert_eq!(s.panel.controls.ambience(), (room, 0));
+                assert!(s.dragging(at(AMBIENCE_X, DIAL_Y - 350.), b));
+                assert_eq!(s.panel.controls.ambience(), (room, 1000));
+                s.reset_drag();
+                assert_eq!(s.panel.controls.ambience(), (room, room.amount()));
+            }
+            assert_eq!(s.panel.controls.levels(), rhodium::studio::LUSH);
+            s.overlay_click(at(209., 105.), b);
+            assert_eq!(s.panel.touch(true), 4);
+            assert_eq!(s.panel.touch(false), 3);
+        }
+    }
+    #[test]
     fn routing_buttons() {
         let mut s = State::new();
         s.alpha = 1.;
         let b = rect(0., 0., W, H);
         s.overlay_click(pt(W / 2. + 133., 35.), b);
         assert!(s.settings);
+        let layout = PanelLayout::new(b, s.page);
         for (dx, input, _) in INPUT_SEGMENTS {
-            s.overlay_click(pt(W / 2. + dx, H / 2. + 4.), b);
+            s.overlay_click(
+                pt(
+                    layout.origin.x + dx * layout.scale,
+                    layout.origin.y + INPUT_Y * layout.scale,
+                ),
+                b,
+            );
             assert_eq!(s.input, input);
             assert_eq!(s.requested, Some(input));
             assert!(s.settings);
@@ -1123,7 +1400,6 @@ mod walkthrough {
     #[test]
     #[ignore = "requires the Accurate Salamander archive or an internet connection"]
     fn first_use() {
-        use std::io::Write;
         let mut s = State::new();
         let b = rect(0., 0., W, H);
         s.alpha = 1.;
@@ -1152,7 +1428,30 @@ mod walkthrough {
             "Ready in {:?}, previously installed {cached}",
             start.elapsed()
         );
-        let mut player = Player::new(48000.);
+        let mut settings = Settings::default();
+        settings.set_ambience(Room::Recital, 0);
+        let audio = passage(&settings, 7, 13700, |ms| {
+            s.stage.as_mut().unwrap().walkthrough_frame(ms);
+        });
+        s.local();
+        assert_eq!(s.page, Page::Local);
+        s.choose(false);
+        assert!(!s.stage.as_ref().unwrap().grand());
+        assert!(!grand::SELECTED.load(Acquire));
+        s.choose(true);
+        assert_eq!(s.page, Page::Grand);
+        assert!(s.task.is_none());
+        std::fs::create_dir_all("dist").unwrap();
+        write_wave("dist/Grand Piano.wav", &audio);
+    }
+
+    fn passage(
+        settings: &Settings,
+        bars: usize,
+        duration: usize,
+        mut frame: impl FnMut(usize),
+    ) -> Vec<u8> {
+        let mut player = Player::with_controls(48000., settings.controls.clone());
         let mut events = Vec::<(usize, [u8; 3])>::new();
         let mut key = |time: usize, n: u8, vel: u8, len: usize| {
             events.push((time, [144, n, vel]));
@@ -1168,6 +1467,7 @@ mod walkthrough {
             ([36, 43, 52], [55, 59, 64], [72, 76, 79, 86]),
         ]
         .into_iter()
+        .take(bars)
         .enumerate()
         {
             let t = 120 + i * 1570;
@@ -1191,7 +1491,7 @@ mod walkthrough {
                 );
             }
         }
-        for i in 0..7 {
+        for i in 0..bars {
             let t = 120 + i * 1570;
             events.push((t + 12, [176, 64, 127]));
             events.push((t + if i == 6 { 3130 } else { 1545 }, [176, 64, 0]));
@@ -1201,14 +1501,14 @@ mod walkthrough {
         let mut audio = Vec::new();
         let mut peak = 0f32;
         let mut width = 0.;
-        for ms in 0..13700 {
+        for ms in 0..duration {
             while let Some((_, packet)) = events.next_if(|e| e.0 == ms) {
                 MIDI.push(0, &packet);
             }
             let mut block = [0.; 96];
             player.render(&mut block);
             if ms % 25 == 0 {
-                s.stage.as_mut().unwrap().walkthrough_frame(ms);
+                frame(ms);
             }
             for frame in block.as_chunks::<2>().0 {
                 width += (frame[0] - frame[1]).abs();
@@ -1222,16 +1522,12 @@ mod walkthrough {
         }
         println!("Stereo preview peak {peak:.4}");
         assert!(width > 10. && peak > 0.015);
-        s.local();
-        assert_eq!(s.page, Page::Local);
-        s.choose(false);
-        assert!(!s.stage.as_ref().unwrap().grand());
-        assert!(!grand::SELECTED.load(Acquire));
-        s.choose(true);
-        assert_eq!(s.page, Page::Grand);
-        assert!(s.task.is_none());
-        std::fs::create_dir_all("dist").unwrap();
-        let mut f = std::fs::File::create("dist/Grand Piano.wav").unwrap();
+        audio
+    }
+
+    fn write_wave(path: &str, audio: &[u8]) {
+        use std::io::Write;
+        let mut f = std::fs::File::create(path).unwrap();
         let bytes = audio.len() as u32;
         for data in [
             &b"RIFF"[..],
@@ -1246,9 +1542,58 @@ mod walkthrough {
             &24u16.to_le_bytes(),
             b"data",
             &bytes.to_le_bytes(),
-            &audio,
+            audio,
         ] {
             f.write_all(data).unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "requires the isolated first_use piano bank"]
+    fn grand_ambience_preview() {
+        assert!(install::installed());
+        let task = Task::begin(false);
+        loop {
+            if let Update::Complete(result) = task.updates.recv().unwrap() {
+                result.unwrap();
+                break;
+            }
+        }
+        grand::SELECTED.store(true, Release);
+        std::fs::create_dir_all("target/ambience").unwrap();
+        let mut settings = Settings::default();
+        settings.set_ambience(Room::Recital, 0);
+        let direct = passage(&settings, 7, 15700, |_| {});
+        write_wave("target/ambience/Direct.wav", &direct);
+        let mut comparison = passage(&settings, 2, 5000, |_| {});
+        for room in Room::ALL {
+            settings.set_ambience(room, room.amount());
+            let audio = passage(&settings, 7, 15700, |_| {});
+            // The first strike at 120 ms must precede even the closest reflection.
+            let onset = 130 * 48 * 6;
+            assert!(direct[..onset].iter().any(|&x| x != 0));
+            assert!(audio[..onset] == direct[..onset]);
+            assert!(audio[onset..] != direct[onset..]);
+            write_wave(&format!("target/ambience/{room:?}.wav"), &audio);
+            comparison.extend(passage(&settings, 2, 5000, |_| {}));
+        }
+        write_wave("target/ambience/Rooms.wav", &comparison);
+
+        // All Sound Off must silence both the piano and a room change in flight.
+        let mut player = Player::with_controls(48000., settings.controls.clone());
+        let mut block = [0.; 256];
+        MIDI.push(0, &[144, 60, 100]);
+        for _ in 0..75 {
+            player.render(&mut block);
+        }
+        settings.set_ambience(Room::Studio, 1000);
+        player.render(&mut block);
+        assert!(block.iter().any(|x| x.abs() > 0.0001));
+        MIDI.push(0, &[176, 120, 0]);
+        for _ in 0..100 {
+            player.render(&mut block);
+            assert!(block.iter().all(|&x| x == 0.));
+        }
+        grand::SELECTED.store(false, Release);
     }
 }

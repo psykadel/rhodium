@@ -3,6 +3,9 @@ import bpy, math, mathutils, bmesh, sys, os, struct, json, random
 from math import sin,cos,pi,radians as rad
 from mathutils import Vector, Matrix
 from pathlib import Path
+sys.dont_write_bytecode=True
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from keybed import NOTES, WHITE_COUNT, natural, sharp
 random.seed(77)
 root=Path(__file__).resolve().parents[1]
 out=root/'target/studio'
@@ -101,38 +104,36 @@ def area(name,p,aim,w,h,power,c):
  data=bpy.data.lights.new(name,'AREA');o=obj(name,data)
  o.location=m(p);o.rotation_euler=(m(aim)-m(p)).to_track_quat('-Z','Y').to_euler()
  data.shape='RECTANGLE';data.size=w*.001;data.size_y=h*.001;data.energy=power;data.color=c
+# Preserve key spacing, cheek width, hardware and printed panel proportions.
+# Only the long rails and hood span the nine extra naturals.
+W=23.6
+EXT=(WHITE_COUNT-43)*W/2
 group('01 • Hardwood case and moulded cover')
-box('Vinyl keybed',(0,0,650),(1172,566,69),tolex,10)
-box('Rear cabinet',(0,97,734),(1168,372,119),tolex,9)
+box('Vinyl keybed',(0,0,650),(1172+2*EXT,566,69),tolex,10)
+box('Rear cabinet',(0,97,734),(1168+2*EXT,372,119),tolex,9)
 for side in [-1,1]:
- box('Return',(side*574,0,696),(24,546,48),tolex,5)
- box('Cheek block',(side*535,-183,705),(49,156,45),cheek,4)
-box('Front beading',(0,-270,681),(1140,24,16),tolex,3)
-box('Key well',(0,-180,685),(1040,152,7),black,2)
-box('Scarlet felt',(0,-111,732),(1021,8,5),felt,1)
+ box('Return',(side*(574+EXT),0,696),(24,546,48),tolex,5)
+ box('Cheek block',(side*(535+EXT),-183,705),(49,156,45),cheek,4)
+box('Front beading',(0,-270,681),(1140+2*EXT,24,16),tolex,3)
+box('Key well',(0,-180,685),(1040+2*EXT,152,7),black,2)
+box('Scarlet felt',(0,-111,732),(1021+2*EXT,8,5),felt,1)
 hood=[(-96,792),(-96,847),(-94,853),(-89,857)]
 hood+=[(-83+345*t,858+21*sin(pi*t)**.82-8*t) for t in [i/40 for i in range(41)]]
 hood.extend([(268,846),(271,841),(271,783),(244,783)])
-lid=prism('Vacuum formed harp hood',hood,-568,568,absblack,6,0)
+lid=prism('Vacuum formed harp hood',hood,-568-EXT,568+EXT,absblack,6,0)
 for face in lid.data.polygons:
  if len(face.vertices)==4:face.use_smooth=True
-box('Aluminum name rail',(0,-101,766),(1127,19,61),al,3.7)
-box('Control plate',(-380,-113,768),(253,6,51),brushed,2)
+box('Aluminum name rail',(0,-101,766),(1127+2*EXT,19,61),al,3.7)
+box('Control plate',(-380-EXT,-113,768),(253,6,51),brushed,2)
 group('02 • Key levers')
-W=23.6
-def sharp(k):return k%12 in (1,3,6,8,10)
 keys=[]
-x=-43*W/2
+x=-WHITE_COUNT*W/2
 def pivot(o,point):
  t=m(point);o.data.transform(Matrix.Translation(-t));o.location=t
-for k in range(28,101):
+for k in NOTES:
  name='Key %03d'%k
  if not sharp(k):
-  a=x+.49;b=x+W-.49;left=x+7.4 if k>28 and sharp(k-1) else a;right=x+W-7.4 if sharp(k+1) else b
-  pts=[(a,-257),(b,-257)]
-  if right<b:pts.extend([(b,-209),(right,-209)])
-  pts.extend([(right,-107),(left,-107)])
-  if left>a:pts.extend([(left,-209),(a,-209)])
+  pts=natural(k,x,W,.49,-257,-107)
   o=prism(name,pts,699,729+random.uniform(-.12,.12),random.choice(ivories),.76)
   x+=W
  else:
@@ -146,7 +147,7 @@ for k in range(28,101):
 group('03 • Chrome stand')
 for side in [-1,1]:
  for end in [-1,1]:
-  top=Vector((side*467,end*186,618));foot=Vector((side*545,end*240,0))
+  top=Vector((side*(467+EXT),end*186,618));foot=Vector((side*(545+EXT),end*240,0))
   def loc(h):return foot+(top-foot)*(h/618)
   rod('Chromed leg',loc(79),top,12.55,chrome,.55,64)
   rod('Ferrule',loc(18),loc(100),9.9,nickel,.4)
@@ -157,10 +158,10 @@ pedalcase=box('Pedal casting',(0,-110,26),(66,241,46),absblack,9)
 blade=box('Treadle',(0,-263,28),(28,99,8),nickel,3)
 pedalrod=pole('Sustain rod',0,-32,45,574,4.5,chrome)
 group('05 • Studio')
-hero=camera('Stage',(-1080,-2720,1780),(0,-18,426),56.5)
-close=camera('Keyboard',(-340,-1930,1990),(0,-40,749),59)
-camera('Rear',(1390,2410,1600),(0,0,426),50)
-camera('Plaque',(-505,-532,878),(-379,-109,756),51)
+hero=camera('Stage',(-1080,-2720,1780),(0,-18,426),55.5)
+close=camera('Keyboard',(-340,-1930,1990),(0,-40,749),50.0)
+camera('Rear',(1390,2410,1600),(0,0,426),48)
+camera('Plaque',(-505-EXT,-532,878),(-379-EXT,-109,756),51)
 sc.camera=hero
 area('Softbox • key',(-1140,-1120,2100),(0,0,710),1200,900,43,(1,.91,.8))
 area('Softbox • fill',(1370,-500,1250),(0,-90,740),640,1280,33,(.76,.86,1))
@@ -225,86 +226,87 @@ card('Under stand',(0,0,-60),(0,0,0),4000,4000,.052)
 group('06 • Namerail and escutcheon')
 for i in range(14):
  z=740+i*4.
- box('Bright extrusion', (0,-110.73,z),(1123,.68,1.96),brushed,.29)
- box('Flute', (0,-110.8,z-1.25),(1123,.73,.50),al,.19)
-box('Spill strip',(0,-111,736),(1124,2,2.6),nickel,1)
-box('Seam below cap',(0,-96,796),(1134,8,3.3),black,.7)
-box('Control gasket',(-380,-112,768),(257,5,54),ebony,2)
-box('Plate lip',(-380,-115.2,768),(252,1.8,50.5),black,.74)
-box('Control anodizing',(-380,-116.3,768),(249.5,.6,48.5),brushed,.26)
-text('Control maker','Rhodes',-462,-116.8,779,68,14,black,'Georgia Bold')
-text('Series','M A R K   I',-462,-116.8,765,43,4.6,black)
-text('Model','S T A G E   P I A N O',-462,-116.8,755,63,4.2,black)
-front('Jack washer',-401,-116.5,769,1.4,8,nickel)
-front('Jack nut',-401,-117.9,769,3.8,7.4,chrome,.45,6)
-front('Jack mouth',-401,-121.7,769,1,5.3,al)
-front('Jack interior',-401,-122.7,769,.22,3.3,black,.06)
-text('Jack label','INPUT',-401,-116.8,749,20,3.9,black)
+ box('Bright extrusion', (0,-110.73,z),(1123+2*EXT,.68,1.96),brushed,.29)
+ box('Flute', (0,-110.8,z-1.25),(1123+2*EXT,.73,.50),al,.19)
+box('Spill strip',(0,-111,736),(1124+2*EXT,2,2.6),nickel,.88)
+box('Seam below cap',(0,-96,796),(1134+2*EXT,8,3.3),black,.7)
+box('Control gasket',(-380-EXT,-112,768),(257,5,54),ebony,2)
+box('Plate lip',(-380-EXT,-115.2,768),(252,1.8,50.5),black,.74)
+box('Control anodizing',(-380-EXT,-116.3,768),(249.5,.6,48.5),brushed,.26)
+text('Control maker','Rhodes',-462-EXT,-116.8,779,68,14,black,'Georgia Bold')
+text('Series','M A R K   I',-462-EXT,-116.8,765,43,4.6,black)
+text('Model','S T A G E   P I A N O',-462-EXT,-116.8,755,63,4.2,black)
+front('Jack washer',-401-EXT,-116.5,769,1.4,8,nickel)
+front('Jack nut',-401-EXT,-117.9,769,3.8,7.4,chrome,.45,6)
+front('Jack mouth',-401-EXT,-121.7,769,1,5.3,al)
+front('Jack interior',-401-EXT,-122.7,769,.22,3.3,black,.06)
+text('Jack label','INPUT',-401-EXT,-116.8,749,20,3.9,black)
 knobs=[]
-for cx,label in [(-343,'BASS BOOST'),(-285,'VOLUME')]:
+for dx,label in [(-343,'BASS BOOST'),(-285,'VOLUME')]:
+ cx=dx-EXT
  for i in range(11):
   a=rad(-40-i*28)
   x=cx+20.2*sin(a);z=771-19.4*cos(a)
   text('Index',str(i),x,-116.78,z,2.6 if i<10 and i!=0 else 3.7,3.35,black,'Arial',.025)
   b=box('Graduation',(cx+16.9*sin(a),-116.79,771-16.9*cos(a)),(.40,.2,1.55),black);b.rotation_euler.y=-a
- text('Label',label,cx,-116.8,748.7,42 if cx==-343 else 31,4.5,black)
+ text('Label',label,cx,-116.8,748.7,42 if dx==-343 else 31,4.5,black)
  front('Knob seat',cx,-116.8,769,4,13,ox)
  front('Skirt',cx,-119,769,3.5,14,nickel,.8)
  front('Bakelite knob',cx,-122,769,13.7,11.5,ebony,1.1)
  for i in range(46):
   t=i*2*pi/46
-  front('Knurl',cx+11.32*sin(t),-123,769+11.32*cos(t),10,.39,rubber,.13,10)
+  front('Knurl',cx+11.32*sin(t),-123,769+11.32*cos(t),10,.39,rubber,.085,14)
  front('Inlay rim',cx,-135.5,769,1,8.6,chrome,.36)
  front('Spun insert',cx,-136,769,1,7.8,al,.28)
  for j in range(3,15,2):front('Turned cap',cx,-137.1+.03*j,769,.06,j*.5,brushed if j%4==1 else al,.012)
- needle=box('Level' if cx==-285 else 'Bass',(cx,-136.6,779),(1.7,.9,5),white,.22)
+ needle=box('Level' if dx==-285 else 'Bass',(cx,-136.6,779),(1.7,.9,5),white,.22)
  pivotPt=m((cx,-136.6,769))
  needle.data.transform(Matrix.Translation(needle.location-pivotPt));needle.location=pivotPt
- needle.rotation_euler[1]=rad(84 if cx==-285 else 140)
+ needle.rotation_euler[1]=rad(84 if dx==-285 else 140)
  knobs.append(needle)
 box('Central chrome bezel',(0,-112.4,768),(89,4.6,28),nickel,1.6)
 box('Badge enamel',(0,-114.7,768),(86,1.4,25.6),black,.65)
 text('Badge','Rhodes',0,-115.55,771,80,16,white,'Georgia Bold',.31,.085)
 text('Badge subline','M U S I C A L   I N S T R U M E N T S',0,-115.54,759.8,77,3.1,white,'Arial Bold',.07)
-text('Series script','Seventy Three',424,-96.8,824.8,131,28,nickel,'Brush Script',.98,.22)
+text('Series script','Eighty Eight',430+EXT,-96.8,824.8,120,28,nickel,'Brush Script',.98,.22)
 # Rear cabinet and fittings
 group('07 • Flight hardware')
-box('Rear valance',(0,282.5,758),(1120,4,46),tolex,2)
+box('Rear valance',(0,282.5,758),(1120+2*EXT,4,46),tolex,1.8)
 text('Back casting','Rhodes',0,286,756,350,55,al,'Georgia Bold',2.3,.75,True)
 for side in [-1,1]:
- box('End return',(side*575,76,734),(22,383,103),tolex,6)
- box('Lip splice',(side*573,-181,690),(23,165,28),tolex,4)
- screw(side*552,-111.2,767,2.8)
+ box('End return',(side*(575+EXT),76,734),(22,383,103),tolex,6)
+ box('Lip splice',(side*(573+EXT),-181,690),(23,165,28),tolex,4)
+ screw(side*(552+EXT),-111.2,767,2.8)
  # Nickel caps wrap over three adjacent faces
  for end in [-1,1]:
-  x=side*566.5;y=end*264
+  x=side*(566.5+EXT);y=end*264
   box('Chromed corner • base',(x,y,616),(40,39,4),nickel,1.85)
-  box('Chromed corner • end',(side*585,y,633),(4,43,35),nickel,1.87)
-  points=[(side*a,b) for a,b in [(582,615),(552,615),(547,618),(545,626),(545,637),(549,644),(555,646),(566,646),(570,650),(582,650)]]
+  box('Chromed corner • end',(side*(585+EXT),y,633),(4,43,35),nickel,1.87)
+  points=[(side*(a+EXT),b) for a,b in [(582,615),(552,615),(547,618),(545,626),(545,637),(549,644),(555,646),(566,646),(570,650),(582,650)]]
   prism("Chromed corner • face",points,end*280,end*284,nickel,1.68,1)
-  rod('Corner radius',(side*581,end*278,616),(side*581,end*278,649),6,chrome,2.8)
-  screw(side*587,end*256,636,2.6,side)
-  if end==-1:screw(side*558,-284,635,2.7)
+  rod('Corner radius',(side*(581+EXT),end*278,616),(side*(581+EXT),end*278,649),6,chrome,2.8)
+  screw(side*(587+EXT),end*256,636,2.6,side)
+  if end==-1:screw(side*(558+EXT),-284,635,2.7)
   else:
-   box('Rear hinge',(side*379,284,667),(80,6,36),nickel,2)
-   rod('Hinge pin',(side*379-42,288,665),(side*379+42,288,665),4,chrome)
+   box('Rear hinge',(side*(379+EXT),284,667),(80,6,36),nickel,2)
+   rod('Hinge pin',(side*(379+EXT)-42,288,665),(side*(379+EXT)+42,288,665),4,chrome)
  # Cast carry handle with twin sockets and ribbed grip
  for y in [21,203]:
-  box('Handle bezel',(side*587,y,724),(6,41,44),nickel,2.8)
-  box('Handle cleat',(side*593,y,724),(10,21,26),ox,3)
-  for dy in [-15,15]:screw(side*590,y+dy,724,2.1,side)
-  rod('Handle hinge',(side*590,y,724),(side*606,y,703),4,chrome)
- box('Carry grip',(side*605,112,702),(18,185,21),rubber,8)
- for i in range(-5,6):box('Grip rib',(side*605,112+i*12,702),(18.9,1,21.7),rubber,.4)
+  box('Handle bezel',(side*(587+EXT),y,724),(6,41,44),nickel,2.8)
+  box('Handle cleat',(side*(593+EXT),y,724),(10,21,26),ox,3)
+  for dy in [-15,15]:screw(side*(590+EXT),y+dy,724,2.1,side)
+  rod('Handle hinge',(side*(590+EXT),y,724),(side*(606+EXT),y,703),4,chrome)
+ box('Carry grip',(side*(605+EXT),112,702),(18,185,21),rubber,8)
+ for i in range(-5,6):box('Grip rib',(side*(605+EXT),112+i*12,702),(18.9,1,21.7),rubber,.4)
  # Drawbolt latches
  for y in [-169,229]:
-  box('Catch',(side*587,y,656),(4,45,29),al,1.8)
-  box('Spring latch',(side*591,y,656),(5,24,19),nickel,1.6)
-  for dy in [-17,17]:screw(side*589,y+dy,656,1.9,side)
+  box('Catch',(side*(587+EXT),y,656),(4,45,29),al,1.8)
+  box('Spring latch',(side*(591+EXT),y,656),(5,24,19),nickel,1.6)
+  for dy in [-17,17]:screw(side*(589+EXT),y+dy,656,1.9,side)
 group('08 • Threaded hardware and struts')
 for side in [-1,1]:
  for end in [-1,1]:
-  top=Vector((side*467,end*186,618));foot=Vector((side*545,end*240,0))
+  top=Vector((side*(467+EXT),end*186,618));foot=Vector((side*(545+EXT),end*240,0))
   def loc(h):return foot+(top-foot)*(h/618)
   pole('Leg plate',top.x,top.y,609,7,33,nickel,1)
   rod('Bell socket',loc(581),loc(611),16,al,1.8,48,23)
@@ -381,24 +383,25 @@ def export():
    stats['triangles']+=len(ts)//3
    origin=o.matrix_world.translation
    amount=ob.get('angle',0)
-   if i in (74,75): amount=ob.rotation_euler.y
-   if i==76:amount=.006
+   if i in (len(keys)+1,len(keys)+2): amount=ob.rotation_euler.y
+   if i==len(keys)+3:amount=.006
    pack('4fII',*origin,amount,len(vs)//3,len(ts)//3)
    pack('%df'%len(vs),*vs)
    pack('%dI'%len(ts),*ts)
    o.to_mesh_clear()
- assert len(keys)==73 and len(moving)==77
+ assert len(keys)==88 and len(moving)==92
  checks={}
  for frame in [1,6,24,30]:
   sc.frame_set(frame);bpy.context.view_layer.update()
   center=push.matrix_world.translation.z
   lo,hi=center-.2815,center+.2815
   assert .046<lo<.069 and .606<hi<.623
-  checks[str(frame)]={'rod_z':[lo,hi],'pedal_tip_z':(blade.matrix_world@Vector((0,-.132,-.013))).z,'E3_angle':keys[24].rotation_euler.x}
+  checks[str(frame)]={'rod_z':[lo,hi],'pedal_tip_z':(blade.matrix_world@Vector((0,-.132,-.013))).z,'E3_angle':keys[52-NOTES.start].rotation_euler.x}
  stats['check']=checks
  print(stats)
  (root/'art/scene.json').write_text(json.dumps(stats,indent=2))
  sc.frame_set(1)
 export()
 sc.cycles.samples=72
-bpy.ops.wm.save_as_mainfile(filepath=str(root/'art/Stage 73.blend'),compress=True)
+bpy.context.preferences.filepaths.save_version=0
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'art/Stage 88.blend'),compress=True)

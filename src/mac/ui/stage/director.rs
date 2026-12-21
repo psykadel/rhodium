@@ -79,7 +79,7 @@ impl Director {
         self.quiet = if playing { 0. } else { self.quiet + dt };
         let active = self.quiet < 3.8;
         if playing && total > 0. {
-            let half = if stage.grand { 0.61 } else { 0.51 };
+            let half = if stage.grand { 0.61048 } else { 0.6136 };
             let mean = moment / total;
             let rms = (second / total).sqrt();
             let spread = (second / total - mean * mean).max(0.).sqrt();
@@ -141,7 +141,7 @@ impl Director {
         } else {
             // Leave room above the raised lid, and below the front legs,
             // over the entire idle arc. The push-in starts before the cut.
-            let base = if stage.grand { 0.914 } else { 0.951 };
+            let base = if stage.grand { 0.914 } else { 0.904 };
             (base + 0.018 * (t / 60.).sin() + 0.25 * phase, 0.51 * phase)
         };
         a[12] *= zoom;
@@ -172,7 +172,7 @@ impl Rig {
         let load = |camera| {
             let mut stage = Stage::load(camera, grand);
             stage.synchronize();
-            stage.renderer = orbit::Orbit::new(&stage.cam, grand);
+            stage.renderer = orbit::Orbit::new(&stage);
             stage
         };
         Self {
@@ -246,13 +246,13 @@ impl Rig {
             let grand = self.grand();
             for stage in [&mut self.wide, &mut self.close] {
                 for k in [40, 52, 56, 59, 63, 66] {
-                    stage.travel[k - if grand { 21 } else { 28 }] = 1.;
+                    stage.travel[k - LOW as usize] = 1.;
                 }
                 if grand {
                     stage.travel[90] = 1.;
                 } else {
-                    stage.travel[73] = 1.;
-                    stage.travel[76] = 1.;
+                    stage.travel[TREADLE] = 1.;
+                    stage.travel[PUSHROD] = 1.;
                 }
                 stage.compose();
             }

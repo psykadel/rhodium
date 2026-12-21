@@ -3,6 +3,9 @@ import bpy, math, mathutils, bmesh, sys, os, struct, json, random
 from math import sin,cos,pi,radians as rad
 from mathutils import Vector, Matrix
 from pathlib import Path
+sys.dont_write_bytecode=True
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from keybed import NOTES, WHITE_COUNT, natural, sharp
 random.seed(77)
 root=Path(__file__).resolve().parents[1]
 out=root/'target/c5'
@@ -229,18 +232,13 @@ for x in [-570,-280,280,570]:
 front('Lock',0,-286,687,3,11,gold,.8)
 front('Keyhole',0,-289,687,1,4,edge,.15)
 group('02  •  Ivorite and ebony')
-def sharp(k):return k%12 in (1,3,6,8,10)
 W=23.48
 keys=[]
-x=-26*W
-for k in range(21,109):
+x=-WHITE_COUNT*W/2
+for k in NOTES:
  name='Key %03d'%k
  if not sharp(k):
-  a=x+.42;b=x+W-.42;left=x+7.4 if k>21 and sharp(k-1) else a;right=x+W-7.4 if sharp(k+1) else b
-  pts=[(a,-259),(b,-259)]
-  if right<b:pts.extend([(b,-209),(right,-209)])
-  pts.extend([(right,-106),(left,-106)])
-  if left>a:pts.extend([(left,-209),(a,-209)])
+  pts=natural(k,x,W,.42,-259,-106)
   o=prism(name,pts,710,743+random.uniform(-.07,.07),random.choice(ivories),.68)
   x+=W
  else:

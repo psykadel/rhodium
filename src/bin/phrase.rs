@@ -1,30 +1,14 @@
 //! Descriptive check only. Two different performances cannot provide a
 //! sample-aligned fidelity score. Input format is 44.1 kHz mono float32 LE.
+mod analysis;
 use std::f64::consts::TAU;
 const N: usize = 4096;
 fn magnitudes(samples: &[f32]) -> Vec<f64> {
-    let mut z = [(0., 0.); N];
-    for (i, v) in samples.iter().enumerate() {
-        let index = i.reverse_bits() >> (usize::BITS - N.trailing_zeros());
-        z[index].0 = *v as f64 * (0.5 - 0.5 * (TAU * i as f64 / N as f64).cos());
-    }
-    let mut step = 2;
-    while step <= N {
-        let (s, c) = (-TAU / step as f64).sin_cos();
-        for pair in z.chunks_exact_mut(step) {
-            let (mut sin, mut cos) = (0., 1.);
-            for j in 0..step / 2 {
-                let (r, i) = pair[j + step / 2];
-                let v = (r * cos - i * sin, r * sin + i * cos);
-                let (a, b) = pair[j];
-                pair[j] = (a + v.0, b + v.1);
-                pair[j + step / 2] = (a - v.0, b - v.1);
-                (sin, cos) = (sin * c + cos * s, cos * c - sin * s);
-            }
-        }
-        step *= 2;
-    }
-    z[1..=N / 2].iter().map(|&(r, i)| r * r + i * i).collect()
+    let hann = samples
+        .iter()
+        .enumerate()
+        .map(|(i, v)| *v as f64 * (0.5 - 0.5 * (TAU * i as f64 / N as f64).cos()));
+    analysis::spectrum(hann, N).into_iter().skip(1).collect()
 }
 fn main() {
     println!("file,frames,median_power_centroid_hz,median_fraction_above_2khz,median_crest_db");

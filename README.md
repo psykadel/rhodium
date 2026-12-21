@@ -1,12 +1,19 @@
 # Rhodium
 
-Rhodium is a standalone MIDI instrument for macOS. Play a physically modeled Rhodes Mark I Stage 73 or a sampled grand piano. The camera follows your playing on the Rhodes and Yamaha C5 models.
+Rhodium is a standalone MIDI instrument for macOS. Play a [physically modeled Rhodes Mark I](MODEL.md) or a sampled grand piano. Both have 88 keys and a 3D camera that follows your playing.
+
+<p align="center">
+  <a href="art/screenshots/rhodes.png"><img src="art/screenshots/rhodes.png" width="49%" alt="Rhodium’s Rhodes screen showing the 88-key Mark I and instrument selector"></a>
+  <a href="art/screenshots/grand-piano.png"><img src="art/screenshots/grand-piano.png" width="49%" alt="Rhodium’s Grand Piano screen showing the Yamaha C5 with its lid open"></a>
+</p>
 
 ## Play
 
-Connect a MIDI piano and open **Rhodium.app**. Rhodium uses a matching USB audio output when available and falls back to the Mac’s default output.
+Connect a MIDI piano and open **Rhodium.app**. If your piano supports USB audio return and Rhodium finds a matching output, you’ll hear Rhodium through the piano.
 
-Move the mouse or press a Mac key to reveal the controls. Press **⌘,** to choose **MIDI** or **Keyboard** input.
+With **MIDI only**, Rhodium plays through the sound output selected on your Mac. If you also hear the piano’s own sound, turn off **Local Control** on the piano. Turn it back on to play the piano on its own.
+
+Move the mouse or press a Mac key to reveal the controls. Press **⌘,** for settings.
 
 | Key | Instrument |
 | --- | --- |
@@ -14,9 +21,21 @@ Move the mouse or press a Mac key to reveal the controls. Press **⌘,** to choo
 | **2** | Grand Piano |
 | **3** | Local — return control to your piano |
 
-The Rhodes is ready immediately. For the grand, select **Download sounds** once (790 MB). It then works offline.
+The Rhodes is ready immediately. Drag the two knobs on the instrument to adjust volume and bass. For the grand, select **Download sounds** once (790 MB). It then works offline.
 
-In Keyboard mode, play with **A W S E D F T G Y H U J K**. You can click the on-screen keys in either mode. Drag the Rhodes knobs to adjust volume and bass. Press **⌘K** to switch cameras.
+In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the on-screen keys in either mode. Press **⌘K** to switch cameras.
+
+## Sound and touch
+
+The Rhodes starts with **Lush**. Choose **Dry** for the direct signal. Drag **Preamp**, **Modulation**, **Delay** or **Reverb** up or down. Double-click a knob to reset it or select a preset to reset all four.
+
+The grand piano starts in **Recital**. Choose **Studio** for a closer sound or **Concert Hall** for a longer decay. Drag **Ambience** down to zero for the original piano sound. Double-click to restore the room’s default.
+
+**Automatically Adjust Feel** is on by default for the Rhodes. As you play over MIDI, Rhodium learns your keyboard’s response. The gold dot on the dimmed **Touch** slider shows how a medium strike responds. Turn automatic adjustment off to return to your saved manual setting.
+
+Move **Touch** toward **Light** for stronger attacks with less effort. The numbers show incoming and played velocity. Rhodium remembers the setting for each piano and instrument. Double-click the slider to restore its default.
+
+Rhodium automatically saves MIDI strike counts for the last 12 sessions in `~/Library/Logs/Rhodium/Touch/`. The logs stay on your Mac and contain no audio, note sequences or device names.
 
 ## Build
 

@@ -1,5 +1,5 @@
 //! Offline, bounded mechanical fit. Consumes summary measurements only.
-use rhodium::{Instrument, LOW};
+use rhodium::{Instrument, HIGH, LOW};
 use std::f64::consts::TAU;
 
 fn attack(p: &mut Instrument, f: f64, velocity: f64) -> [f64; 3] {
@@ -39,7 +39,7 @@ fn main() {
         })
         .collect();
     let mut p = Instrument::solver(44100., 4, true);
-    for k in LOW..=100 {
+    for k in LOW..=HIGH {
         let items: Vec<_> = data.iter().filter(|d| d[0] == k as f64).collect();
         if items.is_empty() {
             continue;

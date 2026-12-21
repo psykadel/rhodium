@@ -1,4 +1,5 @@
 use super::*;
+mod panel;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     pub(super) fn CGContextSetAlpha(g: Id, a: f64);
@@ -196,39 +197,7 @@ pub(super) unsafe fn overlay(g: Id, b: Rect, s: &State) {
     if s.settings {
         ink(g, 0, 0.54);
         CGContextFillRect(g, b);
-        round(g, rect(x - 154., y - 79., 308., 158.), 23., 0x414040);
-        round(g, rect(x - 153., y - 78., 306., 156.), 22., 0x151516);
-        text(g, x, y - 48., "Input", 17., WARM, UI);
-        text(g, x + 129., y - 51., "×", 19., MUTED, "HelveticaNeue");
-        round(g, rect(x - 132., y - 17., 264., 42.), 21., 0x080809);
-        for (dx, mode, label) in INPUT_SEGMENTS {
-            let on = s.input == mode;
-            if on {
-                round(g, rect(x + dx - 63., y - 14., 126., 36.), 18., WARM);
-            }
-            text(
-                g,
-                x + dx,
-                y + 4.,
-                label,
-                14.,
-                if on { 0x151516 } else { MUTED },
-                UI,
-            );
-        }
-        let connected = s.status == USB_CONNECTED;
-        text(
-            g,
-            x + if connected { 6. } else { 0. },
-            y + 49.,
-            &s.status,
-            12.,
-            if connected { 0xc9c7be } else { MUTED },
-            "HelveticaNeue",
-        );
-        if connected {
-            dot(g, x - 64., y + 49., 2.8, 0xaacbb1);
-        }
+        panel::draw(g, b, s);
         return;
     }
     let alpha = s.alpha;
@@ -340,11 +309,18 @@ pub(super) unsafe fn snapshot(view: Id, arg: &str) {
     } else {
         CGContextScaleCTM(g, 2., 2.);
         STATE.with_borrow_mut(|s| {
-            s.settings = arg.starts_with("--settings");
+            s.settings = arg.starts_with("--settings") || arg == "--grand-settings";
             if s.settings {
-                s.usb = arg == "--settings-usb";
+                s.usb = matches!(arg, "--settings-usb" | "--grand-settings");
                 s.input = if s.usb { Input::Midi } else { Input::Keyboard };
                 s.status = s.connected_status().into();
+                if s.usb {
+                    s.panel.connect(Some((1, 3)));
+                    s.panel
+                        .controls
+                        .touch
+                        .map(Event::Note(60, 92. / 127., 0.), s.page == Page::Grand);
+                }
             }
         });
         draw(view, null_mut(), rect(0., 0., W, H));

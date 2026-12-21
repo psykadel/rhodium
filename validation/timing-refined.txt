@@ -1,0 +1,20 @@
+4x
+1 notes median 26.2 p99 30.6 max 41.3 us over budget 0 peak 0.09750816 clips 0
+10 notes median 69.7 p99 86.7 max 130.1 us over budget 0 peak 0.3706099 clips 0
+73 notes median 359.8 p99 488.6 max 703.6 us over budget 0 peak 0.75146544 clips 0
+8x
+1 notes median 54.0 p99 61.2 max 64.5 us over budget 0 peak 0.09750475 clips 0
+10 notes median 140.0 p99 176.3 max 262.0 us over budget 0 peak 0.37058493 clips 0
+73 notes median 718.2 p99 974.9 max 1321.8 us over budget 0 peak 0.75127673 clips 0
+10x
+1 notes median 67.3 p99 74.8 max 85.9 us over budget 0 peak 0.0975036 clips 0
+10 notes median 174.9 p99 216.8 max 322.1 us over budget 0 peak 0.37058195 clips 0
+73 notes median 899.3 p99 1222.4 max 1645.3 us over budget 2 peak 0.75124276 clips 0
+12x
+1 notes median 81.4 p99 89.0 max 132.2 us over budget 0 peak 0.097504005 clips 0
+10 notes median 210.2 p99 259.5 max 385.6 us over budget 0 peak 0.37058026 clips 0
+73 notes median 1078.5 p99 1488.3 max 1969.2 us over budget 81 peak 0.75121975 clips 0
+16x
+1 notes median 109.1 p99 126.5 max 142.8 us over budget 0 peak 0.0975037 clips 0
+10 notes median 280.1 p99 349.5 max 516.7 us over budget 0 peak 0.37057865 clips 0
+73 notes median 1438.9 p99 1969.9 max 2625.4 us over budget 371 peak 0.7512089 clips 0

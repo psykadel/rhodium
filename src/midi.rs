@@ -1,8 +1,31 @@
 //! Timestamped MIDI byte stream. No allocation, waiting or syscalls on either end.
 use crate::Instrument;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+
+/// Continuous touch scaling after decoding MIDI (including the CC88 fraction).
+/// A light action brings the hammer's high-energy range within reach without
+/// clipping the strongest strikes. The bottom quarter stays exactly linear.
+pub fn touch(velocity: f64, setting: i8) -> f64 {
+    let v = velocity.clamp(0., 1.);
+    if setting == 0 || v <= 32. / 127. {
+        return v;
+    }
+    let n = setting.clamp(-4, 4);
+    let (gain, knee) = match n {
+        1 => (0.22, 1.00),
+        2 => (0.44, 0.92),
+        3 => (0.66, 0.86),
+        4 => (0.88, 0.63),
+        _ => (0.20 * f64::from(n), 1.12),
+    };
+    let x = (127. * v - 32.) / 95.;
+    let y = knee * (1. - x);
+    v + (1. - v) * gain * x * x / (x * x + y * y)
+}
 #[derive(Clone, Copy)]
 pub enum Event {
+    /// Key, strike velocity and articulation. For a release (zero
+    /// velocity) articulation is the signed speed relative to MIDI 64.
     Note(u8, f64, f64),
     Control(u8, u8),
     Reset,
@@ -126,7 +149,10 @@ impl Decoder {
                 let l = self.lsb[ch].take();
                 let acc = self.acc[ch].take().map_or(0., |x| (x as f64 - 64.) / 64.);
                 if code == 8 || b == 0 {
-                    send(Event::Note(a, 0., 0.));
+                    // Many controllers encode release as note-on zero
+                    // or send a constant zero release velocity.
+                    let speed = if b == 0 { 0. } else { (b as f64 - 64.) / 64. };
+                    send(Event::Note(a, 0., speed));
                 } else {
                     let velocity = if let Some(lsb) = l {
                         (128. * b as f64 + lsb as f64) / 16383.
@@ -153,7 +179,38 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Quality;
+    use crate::{Quality, LOW};
+    #[test]
+    fn touch_preserves_endpoints_quiet_notes_and_every_high_resolution_step() {
+        for n in -4..=4 {
+            let mut prev = 0.;
+            assert_eq!(touch(0., n), 0.);
+            for i in 1..=16383 {
+                let input = i as f64 / 16383.;
+                let output = touch(input, n);
+                assert!(output > prev && output <= 1.);
+                assert!(output >= touch(input, n - 1));
+                if input <= 32. / 127. || n == 0 {
+                    assert_eq!(input, output);
+                }
+                prev = output;
+            }
+            assert_eq!(prev, 1.);
+        }
+        assert!((touch(92. / 127., 3) * 127. - 111.).abs() < 0.6);
+    }
+    #[test]
+    fn release_velocity_and_neutral_note_off_encodings() {
+        let mut d = Decoder::default();
+        let mut speeds = Vec::new();
+        for b in [0x80, 60, 32, 60, 96, 60, 64, 60, 0, 0x90, 60, 0] {
+            d.byte(b, &mut |e| match e {
+                Event::Note(60, 0., speed) => speeds.push(speed),
+                _ => panic!("expected note release"),
+            });
+        }
+        assert_eq!(speeds, [-0.5, 0.5, 0., 0., 0.]);
+    }
     #[test]
     fn running_and_fragmented() {
         let q = Queue::new();
@@ -162,15 +219,15 @@ mod tests {
         q.push(20, &[0xb0, 88, 42, 19, 73, 0x90, 60]);
         q.push(21, &[0xf8, 92, 64, 49, 0xb0, 64, 127]);
         q.dispatch(20, &mut d, &mut p);
-        assert!(!p.sounding(32));
+        assert!(!p.sounding((60 - LOW) as usize));
         q.dispatch(21, &mut d, &mut p);
-        assert!(p.sounding(32) && p.sounding(36));
+        assert!(p.sounding((60 - LOW) as usize) && p.sounding((64 - LOW) as usize));
         assert_eq!(d.pedal, 127);
         q.push(22, &[0x90, 60, 0, 0x80, 64, 64, 0xb0, 64, 0]);
         q.dispatch(22, &mut d, &mut p);
         for _ in 0..22050 {
             p.sample();
         }
-        assert!(!p.sounding(32) && !p.sounding(36));
+        assert!(!p.sounding((60 - LOW) as usize) && !p.sounding((64 - LOW) as usize));
     }
 }

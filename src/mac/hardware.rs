@@ -107,6 +107,7 @@ extern "C" {
     static kMIDIPropertyManufacturer: Id;
     static kMIDIPropertyModel: Id;
     static kMIDIPropertyOffline: Id;
+    static kMIDIPropertyUniqueID: Id;
     fn MIDIClientCreate(name: Id, notify: Id, ctx: Id, client: &mut u32) -> Status;
     fn MIDIClientDispose(client: u32) -> Status;
     fn MIDIInputPortCreate(
@@ -157,6 +158,19 @@ unsafe fn frames(id: u32, n: u32) -> bool {
         (&n as *const u32).cast(),
     ) == 0
 }
+
+// A 64-frame period at 48 kHz is 1.33 ms. Keep that same processing
+// window at double and quadruple rates. Leave shorter user buffers alone.
+pub(super) fn preferred_frames(hz: f64) -> u32 {
+    if hz <= 48_000. {
+        64
+    } else if hz <= 96_000. {
+        128
+    } else {
+        256
+    }
+}
+
 unsafe fn prop(id: u32, key: Id) -> String {
     let mut s = null_mut();
     if id != 0 && MIDIObjectGetStringProperty(id, key, &mut s) == 0 {
@@ -180,6 +194,30 @@ pub struct Device {
     pub hz: f64,
     pub physical: bool,
     pub primary: bool,
+}
+impl Device {
+    fn initial_touch(&self) -> i8 {
+        let label = clean(&format!("{} {}", self.name, self.info));
+        if self.physical
+            && (label.contains("clavinova")
+                || label.starts_with("clp")
+                || label.contains("yamahaclp")
+                || (label.contains("yamaha") && label.contains("piano")))
+        {
+            3
+        } else {
+            0
+        }
+    }
+    pub fn profile(&self) -> (i32, i8) {
+        let mut key = 0;
+        unsafe {
+            if MIDIObjectGetIntegerProperty(self.id, kMIDIPropertyUniqueID, &mut key) != 0 {
+                key = self.id as i32;
+            }
+        }
+        (key, self.initial_touch())
+    }
 }
 pub fn outputs() -> Vec<Device> {
     unsafe {
@@ -449,6 +487,7 @@ impl Session {
         input: Option<Device>,
         output: Device,
         manage: bool,
+        controls: Arc<Controls>,
     ) -> Result<Self> {
         unsafe {
             static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -496,12 +535,15 @@ impl Session {
             set(s.unit, 8, 1, &fmt)?;
             if s.managed {
                 let old = property::<u32>(id, b"fsiz");
-                if old > 64 && (frames(id, 64) || frames(id, 128)) {
+                let target = preferred_frames(s.output.hz);
+                if (old > target && frames(id, target))
+                    || (old > target * 2 && frames(id, target * 2))
+                {
                     s.old = old;
                 }
             }
             s.block = property(id, b"fsiz");
-            s.player = Box::into_raw(Box::new(Player::new(s.output.hz)));
+            s.player = Box::into_raw(Box::new(Player::with_controls(s.output.hz, controls)));
             set(
                 s.unit,
                 23,
@@ -618,9 +660,12 @@ impl Drop for Session {
     }
 }
 pub fn test_callback() {
-    let mut player = Player::new(44100.);
+    let mut panel = settings::Settings::default();
+    panel.connect(Some((1, 3)));
+    let mut player = Player::with_controls(44100., panel.controls.clone());
     let mut buf = [0f32; 128];
     let mut check_peak = 0f32;
+    let mut side = 0f32;
     TOKEN.store(1, Release);
     let mut out = List {
         count: 1,
@@ -647,12 +692,26 @@ pub fn test_callback() {
         };
         assert_eq!(code, 0);
         for lr in buf.as_chunks::<2>().0 {
-            assert_eq!(lr[0], lr[1]);
+            assert!(lr.iter().all(|s| s.is_finite() && s.abs() <= 1.));
+            side = side.max((lr[0] - lr[1]).abs());
             check_peak = lr[0].abs().max(check_peak);
         }
     }
-    assert!(check_peak > 0.001);
-    println!("MIDI packet → 100 stereo buffers, peak {check_peak:.4}. No audio device opened.");
+    assert!(check_peak > 0.001 && side > 0.001);
+    assert_eq!(panel.controls.touch.count(), 1);
+    assert!(panel.controls.touch.last(false).unwrap().1 > 103);
+    panel.select(settings::Preset::Dry);
+    MOUSE.push(0, &[0x90, 65, 82]);
+    for _ in 0..24 {
+        player.render(&mut buf);
+    }
+    assert!(buf.as_chunks::<2>().0.iter().all(|lr| lr[0] == lr[1]));
+    assert!(buf.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(panel.controls.touch.count(), 1);
+    MIDI.push(0, &[0xb0, 120, 0]);
+    player.render(&mut buf);
+    assert!(buf.iter().all(|&v| v == 0.));
+    println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch and panic verified. No audio device opened.");
 }
 
 // Manual host integration test. Only a temporary virtual MIDI source and
@@ -723,7 +782,8 @@ pub fn silent_check() {
             physical: false,
             primary: false,
         };
-        let mut s = Session::open(&client, Some(input), audio, false).unwrap();
+        let mut s =
+            Session::open(&client, Some(input), audio, false, Controls::isolated()).unwrap();
         let name = cf("Rhodium loopback control");
         check(
             MIDIOutputPortCreate(client.0, name, &mut s.control),
@@ -738,12 +798,12 @@ pub fn silent_check() {
         check(MIDIReceived(ep, packet.as_ptr()), "MIDIReceived").unwrap();
         sleep(Duration::from_millis(300));
         let count = BEAT.load(Acquire);
-        let active = LIGHTS[32].load(Acquire);
+        let active = LIGHTS[(60 - LOW) as usize].load(Acquire);
         let packet = [1u32, 0, 0, u32::from_le_bytes([3, 0, 128, 60]), 64];
         check(MIDIReceived(ep, packet.as_ptr()), "MIDIReceived").unwrap();
         sleep(Duration::from_millis(500));
-        println!("Muted HAL test, {} Hz, {} frames, {} callbacks, note on {}, note off {}, processing overruns {}",s.output.hz,s.block,BEAT.load(Acquire),active,!LIGHTS[32].load(Acquire),MISSES.load(Acquire));
-        let released = !LIGHTS[32].load(Acquire);
+        println!("Muted HAL test, {} Hz, {} frames, {} callbacks, note on {}, note off {}, processing overruns {}",s.output.hz,s.block,BEAT.load(Acquire),active,!LIGHTS[(60 - LOW) as usize].load(Acquire),MISSES.load(Acquire));
+        let released = !LIGHTS[(60 - LOW) as usize].load(Acquire);
         let send = |status: u8, k: u8, value: u8| {
             let msg = [
                 1u32,
@@ -756,20 +816,20 @@ pub fn silent_check() {
         };
         let before = BEAT.load(Acquire);
         send(176, 64, 127);
-        for key in LOW..=100 {
+        for key in LOW..=HIGH {
             send(144, key, 104);
         }
         sleep(Duration::from_millis(420));
         let physically_down = HELD.iter().all(|h| h.load(Acquire));
         let voices = LIGHTS.iter().filter(|l| l.load(Acquire)).count();
-        for key in LOW..=100 {
+        for key in LOW..=HIGH {
             send(128, key, 64);
         }
         sleep(Duration::from_millis(90));
         let sustain = SUSTAIN.load(Acquire);
         let lifted = HELD.iter().all(|h| !h.load(Acquire)) && PEDAL.load(Acquire) == 127;
         for _ in 0..3 {
-            for key in LOW..=100 {
+            for key in LOW..=HIGH {
                 send(144, key, 91);
                 send(128, key, 64);
             }
@@ -787,9 +847,47 @@ pub fn silent_check() {
             physically_down && lifted,
             "Key movement should be independent of sustain"
         );
-        assert!(released && voices == 73 && sustain && clear);
+        assert!(released && voices == KEYS && sustain && clear);
         assert_eq!(LOCAL_LOG.load(Acquire), 12);
         println!("Virtual destination received CC122 Off then On.");
         assert!(count > 2 && active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_physical_piano_can_start_with_a_lighter_rhodes_touch() {
+        let mut source = Device {
+            id: 1,
+            name: "Digital Piano".into(),
+            info: "YAMAHA".into(),
+            dest: 0,
+            hz: 0.,
+            physical: true,
+            primary: false,
+        };
+        assert_eq!(source.initial_touch(), 3);
+        source.name = "Clavinova".into();
+        source.info.clear();
+        assert_eq!(source.initial_touch(), 3);
+        source.physical = false;
+        assert_eq!(source.initial_touch(), 0);
+        source.physical = true;
+        source.name = "USB MIDI Piano".into();
+        assert_eq!(source.initial_touch(), 0);
+        source.name = "Yamaha USB Synth".into();
+        assert_eq!(source.initial_touch(), 0);
+    }
+
+    #[test]
+    fn piano_buffer_duration_tracks_sample_rate() {
+        for (base, duration) in [(44_100., 64. / 44_100.), (48_000., 64. / 48_000.)] {
+            for hz in [base, base * 2., base * 4.] {
+                assert_eq!(preferred_frames(hz) as f64 / hz, duration);
+            }
+        }
     }
 }

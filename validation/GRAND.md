@@ -27,6 +27,20 @@ The following defaults enable all recorded components. These are Rhodium’s cho
 
 The half-pedal response uses the two separate curves for the main and resonance voices. A note played at velocity one is silent. Release triggers use elapsed note time. For the main layer the top 19 notes retain a long release without a damper. The stereo output has headroom for chords and a soft peak guard above 0.90. Controller response, interpolation and voice allocation can sound different from a third-party SFZ player.
 
+## Grand piano ambience
+
+The direct stereo signal stays in place. Rhodium calculates early reflections from the dimensions of three virtual rooms and uses 16 coupled delay lines for the diffuse tail. Fixed delays preserve pitch. Both the bass and treble decay faster than the midrange. The rooms are original designs, with no additional recordings or downloads.
+
+The following measurements use a stereo impulse at 48 kHz. The decay estimate extrapolates the drop from −5 to −35 dB in the 500 Hz and 1 kHz octave bands. The level change compares the same seven bars with and without each room at its default setting.
+
+| Room | Ambience | First reflection | Midrange decay | RMS change |
+| --- | ---: | ---: | ---: | ---: |
+| Studio | 22% | 11.5 ms | 0.7 s | +0.07 dB |
+| Recital (default) | 42% | 20.0 ms | 1.7 s | +0.14 dB |
+| Concert Hall | 56% | 27.6 ms | 2.4 s | +0.36 dB |
+
+Room changes crossfade for 180 ms. Dial changes take 32 ms. At zero, all 657,600 stereo frames of the original 24-bit preview matched exactly. MIDI All Sound Off clears the room and the notes together.
+
 ## Observations
 
 - Downloaded and verified the official archive in an isolated build directory. A separate first-use test clicked the selector and download button in the app state with a partial archive, resumed the remaining 2,483,327 bytes over HTTPS, verified the digest, unpacked the files, and switched to Grand Piano without relaunching. A fresh process loaded offline in roughly 2.6–3.6 seconds on this Mac. The normal application library was not populated by testing.
@@ -43,3 +57,5 @@ These opt-in tests use separate test libraries under **target/grand**. Each can 
 ./build.sh test --release --bin rhodium first_use -- --ignored --nocapture
 ./build.sh test --release --bin rhodium trial_install -- --ignored --nocapture
 ```
+
+With the first-use bank already present, run `./build.sh test --release --bin rhodium grand_ambience_preview -- --ignored --nocapture` offline. The stereo files go to `target/ambience/`. In `Rooms.wav` the same phrase repeats every five seconds, starting dry and continuing through Studio, Recital and Concert Hall.

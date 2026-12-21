@@ -1,6 +1,7 @@
 //! Purpose-built stereo player for the Accurate-Salamander live preset.
 //! All FLAC decoding, map construction and resampling kernel design happen off-line.
 use super::*;
+use rhodium::studio::Ambience;
 use std::sync::OnceLock;
 pub mod bank;
 pub mod install;
@@ -134,6 +135,7 @@ struct Key {
     start: u64,
 }
 pub struct Grand {
+    pub(super) ambience: Ambience,
     bank: Option<&'static Bank>,
     voices: Vec<Voice>,
     keys: [Key; 88],
@@ -157,6 +159,7 @@ fn controls() -> [u8; 128] {
 impl Grand {
     pub fn new(rate: f64) -> Self {
         Self {
+            ambience: Ambience::new(rate),
             bank: None,
             voices: Vec::with_capacity(LIMIT),
             keys: [Key::default(); 88],
@@ -174,6 +177,7 @@ impl Grand {
         self.cc[64] = pedal;
     }
     pub fn clear(&mut self) {
+        self.ambience.reset();
         self.voices.clear();
         self.keys.fill(Key::default());
     }
@@ -411,6 +415,9 @@ impl Grand {
         }
         for (s, b) in sum.iter_mut().zip(self.balance) {
             *s *= 0.48 * b;
+        }
+        sum = self.ambience.process(sum);
+        for s in &mut sum {
             if s.abs() > 0.90 {
                 *s = s.signum() * (0.90 + 0.099 * ((s.abs() - 0.90) / 0.099).tanh());
             }

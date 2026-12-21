@@ -1,5 +1,7 @@
 # Rhodium verification report
 
+This report describes the original engine at `db848a2`. See the [Stage 73 revision](VOICING.md) and [current Stage 88 measurements](STAGE88.md).
+
 **Build 0.1.0 · Apple M3 · macOS 27.3 · arm64**
 
 The standalone app ran through Apple’s MIDI and audio services with virtual devices and muted output. It passed the 73-key host exercise. No physical MIDI piano was connected. The model approximates one documented Stage 73. Perceptual equivalence, absolute output voltage and imperceptible key-to-speaker delay remain unverified.

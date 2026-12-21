@@ -1,7 +1,8 @@
 //! macOS host. HAL output only, no capture or MIDI thru.
 use rhodium::{
     midi::{Decoder, Event, Queue},
-    Instrument, Quality, KEYS, LOW,
+    studio::Studio,
+    Instrument, Quality, HIGH, KEYS, LOW,
 };
 use std::{
     ffi::{c_char, c_void, CString},
@@ -10,8 +11,11 @@ use std::{
 };
 mod grand;
 mod hardware;
+mod settings;
 mod ui;
 use hardware::*;
+use settings::Controls;
+use std::sync::Arc;
 pub use ui::run;
 type Id = *mut c_void;
 type Status = i32;
@@ -43,7 +47,7 @@ unsafe fn take_string(s: Id) -> String {
     }
 }
 
-const GRAND_KEYS: usize = 88;
+const GRAND_KEYS: usize = KEYS;
 static GRAND_HELD: [AtomicBool; GRAND_KEYS] = [const { AtomicBool::new(false) }; GRAND_KEYS];
 static GRAND_ATTACK: [AtomicU32; GRAND_KEYS] = [const { AtomicU32::new(0) }; GRAND_KEYS];
 static SOFT: AtomicU32 = AtomicU32::new(0);
@@ -104,7 +108,9 @@ static MISSES: AtomicUsize = AtomicUsize::new(0);
 static SUSTAIN: AtomicBool = AtomicBool::new(false);
 
 struct Player {
+    controls: Arc<Controls>,
     piano: Instrument,
+    studio: Studio,
     sampler: grand::Grand,
     selected: bool,
     mix: f32,
@@ -114,12 +120,18 @@ struct Player {
     gain: f32,
 }
 impl Player {
+    #[cfg(test)]
     fn new(rate: f64) -> Self {
+        Self::with_controls(rate, Controls::isolated())
+    }
+    fn with_controls(rate: f64, controls: Arc<Controls>) -> Self {
         let mut info = [0; 2];
         unsafe {
             mach_timebase_info(&mut info);
         }
         Self {
+            studio: Studio::new(rate, controls.levels()),
+            controls,
             piano: Instrument::new(rate, Quality::Live),
             sampler: grand::Grand::new(rate),
             selected: false,
@@ -132,10 +144,11 @@ impl Player {
     }
     fn render(&mut self, buf: &mut [f32]) {
         let start = unsafe { mach_absolute_time() };
-        if MIDI.overflow.swap(false, AcqRel) || MOUSE.overflow.swap(false, AcqRel) {
+        if MIDI.overflow.swap(false, AcqRel) | MOUSE.overflow.swap(false, AcqRel) {
             MIDI.clear();
             MOUSE.clear();
             self.piano.panic();
+            self.studio.reset();
             self.sampler.clear();
             grand_motion(Event::Reset);
             self.midi = Decoder::default();
@@ -145,6 +158,9 @@ impl Player {
             VOLUME.load(Relaxed) as f64 * 0.001,
             BASS.load(Relaxed) as f64 * 0.001,
         );
+        self.studio.set(self.controls.levels());
+        let (room, amount) = self.controls.ambience();
+        self.sampler.ambience.set(room, amount);
         let fading = FADE.load(Relaxed);
         let grand = grand::SELECTED.load(Acquire) && grand::BANK.get().is_some();
         if grand != self.selected {
@@ -154,12 +170,16 @@ impl Player {
                 self.sampler.activate(self.midi.pedal);
             } else {
                 self.piano.panic();
+                self.studio.reset();
                 self.piano.sustain((self.midi.pedal as f64 / 96.).min(1.));
             }
         }
         for (i, lr) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let t = start + (self.ticks * i as f64) as u64;
             let mut event = |e: Event| {
+                if matches!(e, Event::Control(120, _) | Event::Reset) {
+                    self.studio.reset();
+                }
                 if grand {
                     grand_motion(e);
                     match e {
@@ -181,21 +201,24 @@ impl Player {
                     e.apply(&mut self.piano);
                 }
             };
-            MIDI.events(t, &mut self.midi, &mut event);
+            MIDI.events(t, &mut self.midi, |e| {
+                event(self.controls.touch.map(e, grand))
+            });
             MOUSE.events(t, &mut self.mouse, event);
             self.gain = (self.gain + if fading { -0.006 } else { 0.006 }).clamp(0., 1.);
             let prev = self.mix;
             self.mix = (self.mix + if grand { 0.003 } else { -0.003 }).clamp(0., 1.);
             if self.mix == 1. && prev < 1. {
                 self.piano.panic();
+                self.studio.reset();
             }
             if self.mix == 0. && prev > 0. {
                 self.sampler.clear();
             }
             let rhodes = if self.mix < 1. {
-                self.piano.sample() * (1. - self.mix)
+                self.studio.process(self.piano.sample())
             } else {
-                0.
+                [0.; 2]
             };
             let other = if self.mix > 0. {
                 self.sampler.sample()
@@ -203,7 +226,7 @@ impl Player {
                 [0.; 2]
             };
             for j in 0..2 {
-                lr[j] = (rhodes + self.mix * other[j]) * self.gain;
+                lr[j] = ((1. - self.mix) * rhodes[j] + self.mix * other[j]) * self.gain;
             }
         }
         for (i, l) in LIGHTS.iter().enumerate() {

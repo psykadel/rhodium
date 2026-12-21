@@ -1,4 +1,8 @@
-# Stage 73
+# Stage 88
+
+The current scene shares its 88-key outline with the grand. Both models end at a full-width C8. See the [scene report](final_report.md) for dimensions, lighting passes and verification.
+
+## Earlier Stage 73 study
 
 The goal is a black, full-screen, three-quarter playing view plus an editable exterior asset. Keep the audio engine unchanged. The app renders articulated meshes with baked Cycles lighting at the authored angle. The first camera shows the legs and pedal. Keep the keys readable.
 
