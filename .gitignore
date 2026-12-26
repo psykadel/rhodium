@@ -2,3 +2,4 @@
 /.toolchain/
 /dist/
 .DS_Store
+/demo/
