@@ -67,8 +67,9 @@ impl Damper {
 
     // In silence only the pedal moves. Advance a whole output frame
     // without evaluating the forces on all 88 stationary forks.
+    // Return true when no further travel is needed at this pedal depth.
     #[inline]
-    pub fn follow(&mut self, pedal: f64, steps: usize) {
+    pub fn follow(&mut self, pedal: f64, steps: usize) -> bool {
         let target = 1. - pedal;
         if target != self.closure {
             let rate = if target < self.closure {
@@ -83,6 +84,7 @@ impl Damper {
                 self.closure = target;
             }
         }
+        self.closure == target
     }
 
     // Loss starts as u^3. Elastic stiffness builds more gradually,
@@ -102,15 +104,19 @@ impl Damper {
             self.release_bias = 0.;
             return 1.;
         }
-        let rest = self.travel(pedal);
+        let (rest, _) = self.travel(pedal);
         if rest <= 0. && rest <= z * self.pad_motion {
             return 1.;
         }
         self.contact(rest, z, v)
     }
 
+    // Return the unloaded pad position and whether it will repeat at
+    // this pedal depth. A decaying release bias can still change the rate.
     #[inline(always)]
-    pub fn travel(&mut self, pedal: f64) -> f64 {
+    pub fn travel(&mut self, pedal: f64) -> (f64, bool) {
+        let old = self.closure;
+        let unbiased = self.release_bias == 0.;
         let target = 1. - pedal;
         // Only the initial return follows the key. The bridle loses
         // influence as the arm settles or the sustain rail takes over.
@@ -136,7 +142,7 @@ impl Damper {
         if self.closure < 1e-12 && target == 0. {
             self.closure = 0.;
         }
-        rest
+        (rest, unbiased && self.closure == old)
     }
 
     #[inline(always)]
@@ -217,7 +223,7 @@ mod tests {
                     let (s, c) = (TAU * hz * i as f64 / 352800.).sin_cos();
                     let (mut v, mut w) = (c, c);
                     let loss = single.apply(pedal, s, &mut v);
-                    let rest = grouped.travel(pedal);
+                    let (rest, _) = grouped.travel(pedal);
                     let bulk = grouped.contact(rest, s, &mut w);
                     assert_eq!((v, loss), (w, bulk));
                 }

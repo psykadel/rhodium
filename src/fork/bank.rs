@@ -72,6 +72,9 @@ impl Hammers {
         self.v[i] = h.v;
         self.relaxed[i] = 0.;
         self.facing[i] = [0.; 2];
+        if let Some(surface) = &mut self.surface {
+            surface[i].impulse_scale = h.facing_scale;
+        }
         self.loss[i] = h.loss;
         self.contact_inverse_mass[i] = h.contact_inverse_mass;
         self.inverse_mass_twelfth[i] = h.contact_inverse_mass / 12.;
@@ -171,6 +174,9 @@ pub(crate) struct Bank {
     // Keep parallel coil indices together in the inner loop.
     pub groups: [usize; WIDTH],
     locations: Points,
+    // Only a partial pedal depth can be cached. Zero means invalid.
+    settled_pedal: f64,
+    pad_rest: Row,
     pub(super) hammers: Hammers,
     at_hit: Modes,
     phi: Modes,
@@ -204,6 +210,8 @@ impl Bank {
         };
         Self {
             hammers: Hammers::new(&keys),
+            settled_pedal: 0.,
+            pad_rest: [0.; WIDTH],
             locations: Points::new(std::array::from_fn(|i| keys[i].location)),
             at_hit: [[0.; WIDTH]; 12],
             phi: [[0.; WIDTH]; 12],
@@ -234,6 +242,7 @@ impl Bank {
     pub fn strike(&mut self, i: usize, velocity: f64, acceleration: f64, harp: &Harp) {
         let k = &mut self.keys[i];
         let launch = k.strike(velocity, acceleration, harp, self.z.map(|z| z[i]));
+        self.settled_pedal = 0.;
         self.hammers.start(i, &launch);
         for j in 0..self.n {
             self.at_hit[j][i] = launch.at_hit[j];
@@ -289,6 +298,7 @@ impl Bank {
         }
     }
     pub fn clear(&mut self, i: usize) {
+        self.settled_pedal = 0.;
         self.keys[i].reset();
         self.hammers.in_flight[i] = false;
         for j in 0..self.n {
@@ -329,20 +339,27 @@ impl Bank {
         let (damping, active) = if self.keys.iter().all(|k| k.held) {
             (&LIFTED, [true; WIDTH])
         } else if pedal > 0. && pedal < 1. && self.keys.iter().all(|k| !k.held) {
-            // A partially lifted rail can put every pad in contact.
-            // Update the four arms first, then solve the felt loads together.
-            let mut rests = [0.; WIDTH];
-            for (k, r) in self.keys.iter_mut().zip(&mut rests) {
-                k.active = true;
-                *r = k.damper.travel(pedal);
+            // At a fixed half pedal the four arms eventually stop moving.
+            // Only their unloaded positions settle. The felt still reacts
+            // to every change of tine displacement and velocity.
+            if pedal != self.settled_pedal {
+                let mut settled = true;
+                for (k, rest) in self.keys.iter_mut().zip(&mut self.pad_rest) {
+                    k.active = true;
+                    let (position, stationary) = k.damper.travel(pedal);
+                    *rest = position;
+                    settled &= stationary;
+                }
+                self.settled_pedal = if settled { pedal } else { 0. };
             }
-            for (i, rest) in rests.into_iter().enumerate() {
+            for (i, rest) in self.pad_rest.into_iter().enumerate() {
                 damp[i] = self.keys[i]
                     .damper
                     .contact(rest, self.z[0][i], &mut self.v[0][i]);
             }
             (&damp, [true; WIDTH])
         } else {
+            self.settled_pedal = 0.;
             let mut active = [false; WIDTH];
             for (i, k) in self.keys.iter_mut().enumerate() {
                 // Open dampers expose every tine to the vibrating rail.
@@ -407,28 +424,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settled_pads_match_continuous_travel_after_key_and_pedal_changes() {
+        let dt = 1. / 96000.;
+        let keys = std::array::from_fn(|i| Fork::new(60 + i as u8, dt, true));
+        let mut bank = Bank::new(keys.clone());
+        let mut reference = Bank::new(keys);
+        let mut harp = Harp::new(dt);
+        let mut other = Harp::new(dt);
+        for (phase, pedal) in [0.5, 0.7, 0.25].into_iter().enumerate() {
+            for _ in 0..100_000 {
+                reference.settled_pedal = 0.;
+                let step = |b: &mut Bank, h: &mut Harp| b.step(pedal, 0.02, [0.; WIDTH], h);
+                assert_eq!(step(&mut bank, &mut harp), step(&mut reference, &mut other));
+                assert_eq!(harp.step([0.; 2]), other.step([0.; 2]));
+            }
+            assert_eq!(bank.settled_pedal, pedal);
+            match phase {
+                0 => continue, // Change only the pedal.
+                1 => {
+                    // The strike and release can occur between solver steps.
+                    bank.strike(1, 0.8, 0., &harp);
+                    reference.strike(1, 0.8, 0., &other);
+                    bank.keys[1].release(-0.4);
+                    reference.keys[1].release(-0.4);
+                }
+                _ => {
+                    bank.clear(0);
+                    reference.clear(0);
+                }
+            }
+            assert_eq!(bank.settled_pedal, 0.);
+            for depth in [pedal, 1., pedal, 0.] {
+                reference.settled_pedal = 0.;
+                assert_eq!(
+                    bank.step(depth, 0., [0.; WIDTH], &mut harp),
+                    reference.step(depth, 0., [0.; WIDTH], &mut other)
+                );
+                assert_eq!(harp.step([0.; 2]), other.step([0.; 2]));
+            }
+        }
+    }
+
+    #[test]
     fn contact_impulses_are_independent_across_tip_grade_boundaries() {
         let dt = 1. / 352800.;
         let harp = Harp::new(dt);
-        for first in [49, 69] {
+        for first in [37, 49, 59, 69, 83] {
             let mut forks = std::array::from_fn(|i| Fork::new(first + i as u8, dt, true));
             let mut mixed = Hammers::new(&forks);
-            let mut singles: [Hammers; WIDTH] = std::array::from_fn(|i| {
-                let mut same = Hammers::new(&std::array::from_fn(|_| forks[i].clone()));
-                let strike = forks[i].strike(0.71, 0., &harp, [0.; 12]);
-                mixed.start(i, &strike);
-                same.start(0, &strike);
-                same
-            });
-            // Hold the target still, so no impulses come through the rail.
-            for _ in 0..1200 {
-                let (j, _) = mixed.impact([0.; WIDTH], [0.; WIDTH]);
-                for (i, same) in singles.iter_mut().enumerate() {
-                    let (single, _) = same.impact([0.; WIDTH], [0.; WIDTH]);
-                    assert_eq!(j[i], single[0]);
+            // Reuse the mixed bank. Each comparison bank starts fresh,
+            // so a hard blow cannot change the next light one unnoticed.
+            for velocities in [[0.2, 0.9, 0.4, 1.], [1., 0.4, 0.9, 0.2]] {
+                let mut singles: [Hammers; WIDTH] = std::array::from_fn(|i| {
+                    let mut same = Hammers::new(&std::array::from_fn(|_| forks[i].clone()));
+                    let strike = forks[i].strike(velocities[i], 0., &harp, [0.; 12]);
+                    mixed.start(i, &strike);
+                    same.start(0, &strike);
+                    same
+                });
+                // Hold the target still, so no impulses come through the rail.
+                for _ in 0..1200 {
+                    let (j, _) = mixed.impact([0.; WIDTH], [0.; WIDTH]);
+                    for (i, same) in singles.iter_mut().enumerate() {
+                        let (single, _) = same.impact([0.; WIDTH], [0.; WIDTH]);
+                        assert_eq!(j[i], single[0]);
+                    }
                 }
+                assert!(mixed.contacted.into_iter().all(|hit| hit));
             }
-            assert!(mixed.contacted.into_iter().all(|hit| hit));
         }
     }
 }

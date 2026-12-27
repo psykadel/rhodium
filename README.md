@@ -41,6 +41,17 @@ Rhodium automatically saves MIDI strike counts for the last 12 sessions in `~/Li
 
 On an Apple Silicon Mac running macOS 13 or later, install Rust and Xcode Command Line Tools. Run `./build.sh` to create `dist/Rhodium.app`.
 
+## Test the Rhodes
+
+With Rust on macOS or Linux, run the engine tests and time a 105-strike performance through Lush at 48 kHz with 64-frame buffers. Neither command opens an audio device.
+
+```sh
+cargo test --release --lib
+cargo run --release --bin lab -- live 48000 64 score
+```
+
+See [Rhodes regulation and playback checks](validation/REGULATION.md) for level-matched previews, comparisons with recorded notes and the limits of the timing tests.
+
 ## License
 
 [MIT](LICENSE) · [Accurate-Salamander](https://www.ir.isas.jaxa.jp/~cyamauch/AccurateSalamander/) recordings and preset under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) · [Credits](CREDITS.txt)

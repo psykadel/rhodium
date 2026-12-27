@@ -5,6 +5,8 @@ use std::{
     io::{BufWriter, Write},
     time::Instant,
 };
+#[path = "../../validation/score.rs"]
+mod score;
 #[path = "lab/touch.rs"]
 mod touch;
 
@@ -116,16 +118,22 @@ fn live() {
     };
     let rate = arg(2, 48000);
     let frames = arg(3, 64);
-    let seconds = arg(4, 5);
     assert!((32000..=192000).contains(&rate) && (1..=4096).contains(&frames));
-    assert!((1..=600).contains(&seconds));
-    let count = rate * seconds / frames;
+    let at_rate = |t: u64| (t as f64 * rate as f64 / score::RATE).round() as usize;
+    let passage = env::args().nth(4).is_some_and(|v| v == "score");
+    let count = if passage {
+        at_rate(score::frame(38.)).div_ceil(frames)
+    } else {
+        let seconds = arg(4, 5);
+        assert!((1..=600).contains(&seconds));
+        rate * seconds / frames
+    };
     let budget = 1e6 * frames as f64 / rate as f64;
     let mut buffer = vec![[0f32; 2]; frames];
     let chord = [36, 51, 54, 60, 65, 70, 74];
     let all: Vec<_> = (LOW..=HIGH).collect();
     println!("case,hz,frames,blocks,budget_us,p50_us,p99_us,worst_us,p99_percent,over_budget,peak");
-    for (name, notes, pedal) in [
+    let cases = [
         ("idle", &chord[..0], 0),
         ("solo", &chord[3..4], 0),
         ("chord", &chord[..], 0),
@@ -133,14 +141,39 @@ fn live() {
         ("sustain", &chord[..], 127),
         ("all", &all[..], 127),
         ("repeat", &all[..], 127),
-    ] {
+    ];
+    let performance = [("score", &chord[..0], 0)];
+    let runs = if passage {
+        &performance[..]
+    } else {
+        &cases[..]
+    };
+    for &(name, notes, pedal) in runs {
+        let start = Instant::now();
         let mut piano = Instrument::new(rate as f64, Quality::Live);
+        if passage {
+            eprintln!(
+                "Rhodes setup took {:.3} ms",
+                start.elapsed().as_secs_f64() * 1e3
+            );
+        }
         let mut studio = Studio::new(rate as f64, LUSH);
         let queue = Queue::new();
         let mut decoder = Decoder::default();
         let mut times = Vec::with_capacity(count);
         let mut peak = 0f32;
-        queue.push(0, &[176, 64, pedal]);
+        let mut strikes = 0u32;
+        if passage {
+            // Use the preview's exact MIDI timing, including events within
+            // a buffer. Keep score construction outside the timed blocks.
+            for (time, bytes) in score::performance().0 {
+                strikes += u32::from(bytes[0] == 144);
+                queue.push(at_rate(time) as u64, &bytes);
+            }
+            assert!(!queue.overflow.load(std::sync::atomic::Ordering::Relaxed));
+        } else {
+            queue.push(0, &[176, 64, pedal]);
+        }
         for block in 0..count {
             let frame = block * frames;
             // Four synchronized attacks per second in the stress case.
@@ -168,6 +201,15 @@ fn live() {
                 assert!(x.is_finite() && x.abs() <= 1.);
                 peak = peak.max(x.abs());
             }
+        }
+        if passage {
+            assert!(peak > 0.01 && decoder.pedal == 0);
+            let played = (0..KEYS).map(|i| {
+                let (held, stamp) = piano.key_motion(i);
+                assert!(!held);
+                stamp >> 7
+            });
+            assert_eq!(played.sum::<u32>(), strikes);
         }
         times.sort_by(f64::total_cmp);
         let p99 = times[count * 99 / 100];

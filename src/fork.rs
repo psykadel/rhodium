@@ -16,34 +16,34 @@ use std::f64::consts::{PI, TAU};
 // Beyond the E1–E7 scale, setup and losses are extrapolations.
 #[rustfmt::skip]
 const SCALE: &[(u8, [f64; 8])] = &[
-    ( 21, [-1.10,  1.02, 0.43, 0.041, 3.23, 1.56, 1.180, 1.89]),
-    ( 25, [ 0.55,  0.92, 0.34, 0.050, 3.25, 1.54, 1.231, 1.97]),
-    ( 28, [ 1.84,  0.85, 0.28, 0.056, 3.25, 1.53, 1.239, 2.07]),
-    ( 29, [ 1.95,  0.83, 0.26, 0.060, 3.26, 1.53, 1.242, 2.08]),
-    ( 35, [ 3.58,  1.04, 0.11, 0.053, 5.08, 1.63, 1.497, 2.10]),
-    ( 40, [ 5.05,  0.94, 0.33, 0.071, 2.17, 2.35, 1.453, 1.94]),
-    ( 44, [ 1.85,  0.88, 0.74, 0.018, 1.80, 2.55, 1.195, 2.22]),
-    ( 45, [ 1.32,  0.90, 0.80, 0.008, 1.68, 2.14, 1.200, 2.32]),
-    ( 50, [ 5.06,  1.90, 1.03, 0.001, 1.31, 2.62, 1.454, 1.72]),
-    ( 55, [ 4.04,  1.53, 0.31, 0.105, 3.34, 2.12, 1.267, 2.17]),
-    ( 59, [ 1.89,  2.20, 1.23, 0.082, 1.91, 2.45, 1.574, 2.35]),
-    ( 62, [ 4.40,  2.20, 0.86, 0.101, 1.36, 2.26, 1.302, 2.25]),
-    ( 65, [-0.41,  2.55, 1.13, 0.000, 1.77, 2.35, 1.156, 1.80]),
+    ( 21, [-1.10,  1.020, 0.430, 0.041, 3.230, 1.560, 1.180, 1.890]),
+    ( 25, [ 0.60,  0.963, 0.289, 0.053, 3.248, 1.545, 1.260, 2.004]),
+    ( 28, [ 1.92,  0.925, 0.190, 0.061, 3.247, 1.539, 1.289, 2.129]),
+    ( 29, [ 2.04,  0.916, 0.157, 0.065, 3.256, 1.540, 1.299, 2.147]),
+    ( 35, [ 3.38,  1.055, 0.118, 0.046, 5.159, 1.650, 1.600, 2.205]),
+    ( 40, [ 5.08,  0.981, 0.299, 0.068, 2.270, 2.378, 1.577, 2.139]),
+    ( 44, [ 1.73,  0.894, 0.758, 0.011, 1.851, 2.570, 1.268, 2.314]),
+    ( 45, [ 1.16,  0.907, 0.830, 0.000, 1.719, 2.159, 1.260, 2.388]),
+    ( 50, [ 4.81,  1.927, 1.030, 0.002, 1.271, 2.624, 1.510, 1.744]),
+    ( 55, [ 4.02,  1.555, 0.338, 0.078, 3.381, 2.167, 1.352, 2.280]),
+    ( 59, [ 1.99,  2.261, 1.292, 0.035, 1.984, 2.501, 1.685, 2.544]),
+    ( 62, [ 4.37,  2.283, 0.804, 0.087, 1.400, 2.315, 1.405, 2.454]),
+    ( 65, [-0.39,  2.699, 1.050, 0.000, 1.863, 2.408, 1.138, 1.698]),
     // Regulate the pickup either side of the hard-tip transition.
-    ( 70, [ 2.41,  3.33, 1.34, 0.016, 1.17, 2.21, 1.092, 1.95]),
-    ( 71, [ 2.97,  3.49, 1.38, 0.019, 1.07, 2.27, 1.079, 1.98]),
-    ( 76, [ 4.24,  9.16, 0.05, 0.000, 1.43, 2.13, 0.965, 2.02]),
-    ( 81, [ 4.07,  5.13, 2.06, 0.005, 0.90, 2.13, 0.789, 1.92]),
-    ( 86, [ 3.78,  5.86, 1.67, 0.000, 1.72, 2.38, 0.960, 1.97]),
-    ( 91, [ 5.12, 14.01, 2.41, 0.000, 2.11, 2.38, 0.926, 1.88]),
+    ( 70, [ 2.39,  3.426, 1.233, 0.036, 1.198, 2.229, 1.075, 1.919]),
+    ( 71, [ 2.94,  3.576, 1.267, 0.043, 1.084, 2.282, 1.062, 1.963]),
+    ( 76, [ 4.28,  9.287, 0.000, 0.000, 1.485, 2.161, 0.989, 2.008]),
+    ( 81, [ 4.00,  5.172, 2.013, 0.005, 0.878, 2.181, 0.815, 1.860]),
+    ( 86, [ 3.72,  5.844, 1.728, 0.000, 1.667, 2.387, 0.940, 1.980]),
+    ( 91, [ 5.06, 13.923, 2.620, 0.000, 2.114, 2.429, 0.933, 1.872]),
     // Pickup groups change at C7, D#7 and A7.
-    ( 95, [ 3.29, 28.16, 1.24, 0.000, 1.82, 2.59, 1.104, 1.85]),
-    ( 96, [ 3.84, 34.49, 1.14, 0.000, 1.54, 1.94, 1.335, 1.79]),
-    ( 98, [ 4.77, 32.32, 1.13, 0.000, 1.61, 2.13, 1.300, 1.82]),
-    ( 99, [ 4.27, 33.54, 1.14, 0.000, 1.65, 2.55, 1.202, 1.83]),
-    (104, [ 5.81, 39.10, 1.00, 0.000, 1.24, 2.99, 0.983, 1.84]),
-    (105, [ 6.13, 40.20, 0.98, 0.000, 0.83, 3.15, 0.674, 1.83]),
-    (108, [ 6.63, 44.20, 0.91, 0.000, 0.78, 3.35, 0.597, 1.82]),
+    ( 95, [ 3.25, 27.300, 1.017, 0.000, 1.847, 2.606, 1.079, 1.839]),
+    ( 96, [ 3.81, 33.436, 0.808, 0.000, 1.573, 1.948, 1.302, 1.778]),
+    ( 98, [ 4.74, 31.442, 0.854, 0.000, 1.638, 2.137, 1.273, 1.810]),
+    ( 99, [ 4.25, 32.750, 0.891, 0.000, 1.675, 2.556, 1.178, 1.821]),
+    (104, [ 5.80, 38.749, 0.889, 0.000, 1.251, 2.993, 0.972, 1.836]),
+    (105, [ 6.12, 39.937, 0.897, 0.000, 0.838, 3.152, 0.666, 1.827]),
+    (108, [ 6.63, 44.200, 0.910, 0.000, 0.780, 3.350, 0.597, 1.820]),
 ];
 
 // Small-motion frequency ratio, mixing angle in radians, support loss,
@@ -51,59 +51,59 @@ const SCALE: &[(u8, [f64; 8])] = &[
 // stiffness reduction and reference excursion at the tip (mm).
 #[rustfmt::skip]
 const SUPPORT: &[(u8, [f64; 7])] = &[
-    ( 21, [0.786, 0.000,   35.,   53.,   21., 0.00, 1.30]),
-    ( 28, [0.786, 0.188,   35.,   26.,   26., 0.00, 1.00]),
-    ( 29, [0.786, 0.188,   35.,   26.,   26., 0.00, 1.00]),
-    ( 35, [0.702, 0.200,   69.,  127.,   29., 0.00, 0.92]),
-    ( 40, [0.681, 0.179,   97.,  299.,   32., 0.00, 0.85]),
-    ( 45, [0.665, 0.226,  121.,  272.,   77., 0.00, 0.62]),
-    ( 50, [0.613, 0.189,   63.,  110.,   43., 0.00, 0.60]),
-    ( 53, [0.583, 0.266,  138.,  411.,   43., 0.17, 0.57]),
-    ( 55, [0.446, 0.222,  164.,  394.,   79., 0.38, 0.52]),
-    ( 59, [0.521, 0.242,  217.,  240.,  155., 0.79, 0.41]),
-    ( 62, [0.527, 0.294,  253.,  162.,  230., 0.84, 0.37]),
-    ( 65, [0.501, 0.310,  350.,  235.,  419., 0.86, 0.50]),
-    ( 71, [0.447, 0.302,  338.,   65.,  674., 0.86, 0.24]),
-    ( 76, [0.480, 0.203,  286.,  261.,  812., 0.43, 0.21]),
-    ( 81, [0.530, 0.187,  234.,  651.,  841., 0.00, 0.18]),
-    ( 86, [0.528, 0.183,  301.,  365.,  815., 0.00, 0.16]),
-    ( 91, [0.513, 0.171,  359.,  515.,  863., 0.00, 0.14]),
-    ( 96, [0.499, 0.163,  417., 1493.,  911., 0.00, 0.13]),
-    (100, [0.490, 0.155,  481., 1157.,  950., 0.00, 0.12]),
-    (108, [0.470, 0.138,  565., 1257., 1100., 0.00, 0.09]),
+    ( 21, [0.7860, 0.0000,  35.0,   53.0,   21.0, 0.000, 1.300]),
+    ( 28, [0.7840, 0.1654,  36.4,   33.3,   26.0, 0.000, 1.000]),
+    ( 29, [0.7837, 0.1622,  36.6,   34.4,   26.0, 0.000, 1.000]),
+    ( 35, [0.7394, 0.1657,  71.3,   94.3,   29.6, 0.000, 0.920]),
+    ( 40, [0.6815, 0.1863,  91.9,  297.1,   32.1, 0.000, 0.850]),
+    ( 45, [0.6685, 0.2764, 115.3,  291.3,   82.4, 0.000, 0.620]),
+    ( 50, [0.5957, 0.2034,  63.6,  112.0,   42.1, 0.000, 0.600]),
+    ( 53, [0.5830, 0.2660, 138.0,  411.0,   43.0, 0.170, 0.570]),
+    ( 55, [0.4358, 0.2444, 189.2,  409.9,   69.8, 0.441, 0.518]),
+    ( 59, [0.5034, 0.2353, 238.7,  283.0,  141.6, 0.758, 0.340]),
+    ( 62, [0.5339, 0.2856, 263.2,  194.3,  254.8, 0.843, 0.412]),
+    ( 65, [0.5012, 0.2972, 329.3,  249.0,  422.2, 0.802, 0.527]),
+    ( 71, [0.4575, 0.2969, 392.3,   76.9,  676.6, 0.820, 0.182]),
+    ( 76, [0.4832, 0.2407, 288.8,  225.9,  806.7, 0.388, 0.210]),
+    ( 81, [0.5379, 0.1949, 233.2,  561.3,  841.0, 0.000, 0.180]),
+    ( 86, [0.5205, 0.1840, 300.3,  331.0,  815.0, 0.000, 0.160]),
+    ( 91, [0.4641, 0.1804, 352.4,  512.4,  863.0, 0.000, 0.140]),
+    ( 96, [0.4886, 0.1687, 412.5, 1492.7,  911.0, 0.000, 0.130]),
+    (100, [0.4831, 0.1588, 478.0, 1156.8,  950.0, 0.000, 0.120]),
+    (108, [0.4700, 0.1380, 565.0, 1257.0, 1100.0, 0.000, 0.090]),
 ];
 
 // Neoprene to hard, wrapped tips. Each new grade starts at a fresh
 // contact time. Duration in cycles at 2 m/s, first bending mode
 // transmission at 1.65 m/s, velocity loss (s/m) and damping per cycle.
-#[allow(clippy::approx_constant, reason = "0.318 is the fitted B4 contact time in cycles")]
+#[allow(clippy::approx_constant, reason = "6.28 is the fitted tip damping for MIDI 51")]
 #[rustfmt::skip]
 const TIPS: &[(u8, [f64; 4])] = &[
-    ( 21, [0.097, 0.791, 0.453,  4.09]),
-    ( 28, [0.117, 0.798, 0.100,  1.06]),
-    ( 29, [0.120, 0.798, 0.100,  1.06]),
-    ( 35, [0.173, 0.627, 0.380,  4.04]),
-    ( 40, [0.281, 0.599, 0.186, 11.49]),
-    ( 45, [0.361, 0.681, 0.044,  5.27]),
-    ( 50, [0.353, 0.691, 0.078,  6.66]),
-    ( 51, [0.325, 0.679, 0.076,  5.90]),
-    ( 55, [0.350, 0.560, 0.075,  1.78]),
-    ( 59, [0.405, 0.412, 0.077,  5.79]),
-    ( 60, [0.409, 0.411, 0.102,  6.66]),
-    ( 61, [0.398, 0.437, 0.150,  7.37]),
-    ( 62, [0.406, 0.438, 0.201,  8.10]),
-    ( 65, [0.404, 0.360, 0.279,  4.68]),
-    ( 70, [0.451, 0.458, 0.101,  8.38]),
-    ( 71, [0.318, 0.870, 0.039, 11.75]),
-    ( 76, [0.375, 0.584, 0.112,  5.11]),
-    ( 81, [0.449, 0.513, 0.156,  2.44]),
-    ( 84, [0.492, 0.529, 0.272,  2.52]),
-    ( 85, [0.431, 0.570, 0.334,  2.64]),
-    ( 86, [0.448, 0.570, 0.372,  2.64]),
-    ( 91, [0.385, 0.513, 0.093,  9.76]),
-    ( 96, [0.473, 0.466, 0.069,  4.97]),
-    (100, [0.488, 0.471, 0.129,  7.53]),
-    (108, [0.552, 0.468, 0.194, 10.32]),
+    ( 21, [0.0900, 0.791, 0.453,  4.09]),
+    ( 28, [0.0927, 0.813, 0.028,  0.61]),
+    ( 29, [0.0937, 0.815, 0.018,  0.55]),
+    ( 35, [0.1790, 0.634, 0.380,  2.82]),
+    ( 40, [0.2882, 0.642, 0.155, 11.12]),
+    ( 45, [0.3647, 0.734, 0.018,  7.84]),
+    ( 50, [0.3435, 0.678, 0.109,  5.93]),
+    ( 51, [0.3240, 0.653, 0.019,  6.28]),
+    ( 55, [0.3490, 0.534, 0.018,  2.16]),
+    ( 59, [0.4031, 0.366, 0.055,  6.42]),
+    ( 60, [0.4071, 0.365, 0.080,  7.29]),
+    ( 61, [0.3966, 0.404, 0.105,  6.83]),
+    ( 62, [0.4046, 0.405, 0.156,  7.56]),
+    ( 65, [0.4066, 0.378, 0.250,  4.25]),
+    ( 70, [0.4536, 0.476, 0.072,  7.95]),
+    ( 71, [0.2993, 0.926, 0.018, 12.03]),
+    ( 76, [0.3755, 0.612, 0.085,  5.41]),
+    ( 81, [0.4535, 0.531, 0.163,  0.55]),
+    ( 84, [0.4965, 0.547, 0.279,  0.63]),
+    ( 85, [0.4062, 0.568, 0.329,  2.98]),
+    ( 86, [0.4232, 0.568, 0.367,  2.98]),
+    ( 91, [0.3485, 0.516, 0.129,  9.38]),
+    ( 96, [0.4699, 0.466, 0.090,  4.97]),
+    (100, [0.4859, 0.471, 0.143,  7.53]),
+    (108, [0.5520, 0.468, 0.194, 10.32]),
 ];
 
 // Per-key modal projections. The bank transposes the rotation and
@@ -168,6 +168,7 @@ struct Strike {
     x: f64,
     v: f64,
     loss: f64,
+    facing_scale: f64,
     // Precompute the three strike projections once per blow.
     at_hit: [f64; 12],
     phi: [f64; 12],
@@ -182,6 +183,7 @@ pub struct Fork {
     stiffness: f64,
     linear_stiffness: f64,
     facing: Option<Facing>,
+    mass_sensitivity: f64,
     fast_stiffness: f64,
     relaxation_rate: f64,
     transmission: f64,
@@ -205,6 +207,7 @@ pub struct Fork {
     support_scale: f64,
     phase_step: f64,
     base_speed: f64,
+    speed_lift: f64,
     touch_exponent: f64,
     launch_curve: f64,
     pub group: usize,
@@ -299,15 +302,27 @@ impl Fork {
         // Fast stress relaxation in the tip. A spring and dashpot in
         // series oppose a sudden compression more than a slow load.
         // The tangent stiffness and relaxation time scale with tip grade.
-        // The middle neoprene grades and the wrapped maple tips excite
-        // a short internal mode. Infer frequency, damping and moving
-        // mass from the upper bends. Reduce direct transmission where
-        // the facing now supplies some of the high-frequency impulse.
+        // A damped internal mode models the brief ring of the neoprene
+        // and wrapped tips. In the bass interpolate the frequency (Hz),
+        // damping ratio and moving mass (kg) at 2 m/s. Below the lowest
+        // recording taper the extra mass to half its F1 value at A0.
         let pad = |hz, damping, mass| Some(Facing::new(dt, hz, damping, mass));
         let (facing, speed_scale, stress, time, reduction) = match key {
-            51..=60 => (pad(4050., 0.109, 0.000115), 1.020, 0.10, 0.016, 0.064),
-            61..=70 => (pad(5075., 0.082, 0.000140), 1.038, 0.28, 0.018, 0.087),
-            85.. => (pad(7850., 0.134, 0.000313), 1.056, 0., 0.015, 0.),
+            ..=50 => {
+                let [ring, damping, moving] = interpolate(
+                    &[
+                        (21, [3829., 0.050, 0.000023]),
+                        (29, [3829., 0.050, 0.000046]),
+                        (35, [2500., 0.077, 0.000046]),
+                        (40, [1551., 0.060, 0.000104]),
+                    ],
+                    key,
+                );
+                (pad(ring, damping, moving), 1., 0., 0.015, 0.)
+            }
+            51..=60 => (pad(4154., 0.105, 0.000110), 1.020, 0.10, 0.016, 0.064),
+            61..=70 => (pad(5057., 0.055, 0.000144), 1.038, 0.28, 0.018, 0.087),
+            85.. => (pad(7878., 0.124, 0.000347), 1.056, 0., 0.015, 0.),
             _ => (None, 1., 0., 0.015, 0.),
         };
         let fast = (0.65 + 0.60 * middle + 0.88 * high + stress) * reference_stiffness;
@@ -326,18 +341,37 @@ impl Fork {
         let strain_loss = dt * strain_loss * 8. * tip.powi(2) / 8.685889638;
         // Residual softening of the loaded cantilever in tip coordinates.
         // A short tine has more curvature for the same excursion.
-        let flex = 0.10
-            + 0.44 * ((key as f64 - 29.) / 11.).clamp(0., 1.)
-            + 0.26 * ((key as f64 - 65.) / 6.).clamp(0., 1.);
+        let flex = interpolate(
+            &[(29, [0.081]), (40, [0.400]), (65, [0.418]), (71, [0.833])],
+            key,
+        )[0];
+        // Minimum hammer speed and its rise into the lowest recorded
+        // velocity layer (about MIDI 36), both in m/s. Keeping the two
+        // separate preserves a quiet bass without reducing full travel.
+        let [base_speed, speed_lift] = interpolate(
+            &[
+                (29, [0.1099, 0.0609]),
+                (35, [0.1421, 0.0670]),
+                (40, [0.1532, 0.0878]),
+                (45, [0.1635, 0.0581]),
+                (55, [0.1476, 0.0614]),
+                (60, [0.1444, 0.0690]),
+                (65, [0.1548, 0.0418]),
+                (71, [0.1347, 0.0418]),
+                (96, [0.1554, 0.0418]),
+            ],
+            key,
+        );
         let leverage = speed * speed_scale;
         Self {
             n,
             stiffness,
             linear_stiffness,
             facing,
+            mass_sensitivity: interpolate(&[(35, [1.]), (40, [0.28])], key)[0],
             fast_stiffness: fast / (1. + g),
             relaxation_rate: 2. * g / (1. + g),
-            transmission: 0.042 + 0.203 * middle + 0.15 * high - reduction,
+            transmission: 0.0449 + 0.203 * middle + 0.15 * high - reduction,
             restitution_loss,
             contact_damping: (-0.5 * absorption * hz * dt).exp(),
             lever: leverage * (0.43 + 0.57 * (r * 2.95).clamp(0., 1.) + 0.02 * tol(0.723)),
@@ -353,20 +387,8 @@ impl Fork {
             location,
             drag,
             strain_loss,
-            // Minimum launch speed in m/s across the hammer grades.
-            // Vary the threshold without changing full-force travel.
-            base_speed: interpolate(
-                &[
-                    (29, [0.135]),
-                    (40, [0.165]),
-                    (45, [0.166]),
-                    (55, [0.160]),
-                    (60, [0.160]),
-                    (71, [0.143]),
-                    (96, [0.151]),
-                ],
-                key,
-            )[0],
+            base_speed,
+            speed_lift,
             touch_exponent,
             launch_curve: ((76. - f64::from(key)) / 11.).clamp(0., 1.),
             softening: flex * (modes.at_tip[0] / len).powi(2),
@@ -394,8 +416,8 @@ impl Fork {
         }
     }
     #[inline]
-    pub fn rest_pedal(&mut self, pedal: f64, steps: usize) {
-        self.damper.follow(pedal, steps);
+    pub fn rest_pedal(&mut self, pedal: f64, steps: usize) -> bool {
+        self.damper.follow(pedal, steps)
     }
     fn launch_speed(&self, velocity: f64) -> f64 {
         // MIDI reports key speed. A single power law overdrives the
@@ -406,8 +428,8 @@ impl Fork {
         let x = self.launch_curve;
         let onset = (u * 3.5).min(1.);
         let mix = onset * onset * (3. - 2. * onset) * x;
-        let base = self.base_speed + 0.028 * mix;
-        let travel = u.powf(self.touch_exponent) * (1. + 0.208 * x * (u * u - 1.));
+        let base = self.base_speed + self.speed_lift * mix;
+        let travel = u.powf(self.touch_exponent) * (1. + 0.264 * x * (u * u - 1.));
         (base + (3.615 - base) * travel) * (1. + 0.09 * mix) * self.lever
     }
     fn strike(
@@ -464,9 +486,18 @@ impl Fork {
         let x = (harp.motion(self.location).0 + xs[0] + xs[1]).min(0.);
         // A tine below its resting plane shortens the hammer's flight.
         // Return the gravitational work saved over that distance.
-        let contact_speed = (v * v - 2. * 9.81 * x.max(-self.escape)).sqrt();
+        let speed_sq = v * v - 2. * 9.81 * x.max(-self.escape);
+        let contact_speed = speed_sq.sqrt();
+        // Deeper compression engages more of the tip. Normalize kinetic
+        // energy to a 2 m/s blow. The signed load is bounded by ±1, so the
+        // effective mass stays positive even for a very light restrike.
+        let facing_scale = self.facing.map_or(0., |pad| {
+            let load = (speed_sq - 4.) / (speed_sq + 4.);
+            pad.impulse_scale * (1. + self.mass_sensitivity * load)
+        });
         Strike {
             x,
+            facing_scale,
             at_hit,
             phi,
             drive,
@@ -522,7 +553,7 @@ mod evidence {
 
     #[test]
     fn tip_transmits_more_bending_motion_at_speed() {
-        for key in [29, 45, 62, 71, 96] {
+        for key in [21, 29, 35, 37, 40, 45, 62, 71, 96] {
             let mut f = Fork::new(key, 1. / 352800., true);
             let harp = Harp::new(f.dt);
             let soft = f.strike(0.21, 0., &harp, [0.; 12]);
@@ -530,6 +561,17 @@ mod evidence {
             assert_eq!(hard.phi[0], soft.phi[0]);
             assert!(hard.phi[3].abs() > soft.phi[3].abs());
             assert!(hard.contact_inverse_mass > soft.contact_inverse_mass);
+            if let Some(tip) = f.facing {
+                assert!(0. < soft.facing_scale && soft.facing_scale < tip.impulse_scale);
+                assert!(soft.facing_scale < hard.facing_scale);
+                assert!(hard.facing_scale < 2. * tip.impulse_scale);
+                // The shorter lever in the low bass can keep even a
+                // hard blow below the 2 m/s reference speed.
+                let speed = hard.v - 0.5 * 9.81 * f.dt;
+                assert_eq!(hard.facing_scale > tip.impulse_scale, speed > 2.);
+            } else {
+                assert_eq!((soft.facing_scale, hard.facing_scale), (0., 0.));
+            }
             // Observation of contact velocity and application of the
             // impulse must use the same transmission factor.
             for i in 0..f.n {

@@ -58,16 +58,16 @@ pub(crate) fn group(key: u8) -> usize {
 
 // Three effective source regions across the single, bevelled pole. These
 // are quadrature positions for the field, not the edges of the hardware.
-const SIDE: f64 = 1.16e-3;
-const RECESS: f64 = 1.88e-3;
-const CENTRE: f64 = 0.11;
+const SIDE: f64 = 1.142e-3;
+const RECESS: f64 = 1.843e-3;
+const CENTRE: f64 = 0.1078;
 const FLANK: f64 = (1. - CENTRE) * 0.5;
 // A broad, nearly uniform field along the ridge. This is an effective
 // inverse width squared, relative to the much narrower vertical field.
 const LATERAL: f64 = 0.08;
 // Conversion from the full coil's linkage gradient to the attraction
 // of the permanent pole. Inferred from the pitch trajectories in the bass.
-const MAGNET_BIAS: f64 = 0.0255;
+const MAGNET_BIAS: f64 = 0.02722;
 const LINKAGE: f64 = 11e-9; // Wb turns m², estimated per coil
 
 #[derive(Clone)]
@@ -88,7 +88,7 @@ impl Pickup {
         let count = f64::from(PARALLEL[group]);
         let winding = if group & 1 == 0 { 1. } else { -1. };
         let gain = LINKAGE * winding / count;
-        let arc = 0.62 / length;
+        let arc = 0.645 / length;
         Self {
             height,
             gap,
@@ -97,7 +97,7 @@ impl Pickup {
             // First-order sensitivity of the rest of the steel shaft
             // in the wider field. Fit a single coefficient across the
             // harp. Reversing the offset reverses this contribution.
-            fringe: 1e9 * height * length,
+            fringe: 1.029e9 * height * length,
             bias: MAGNET_BIAS * winding * count,
             count,
             dt,
@@ -251,15 +251,37 @@ mod tests {
     }
 
     #[test]
-    fn parallel_currents_cancel_for_common_motion_and_oppose_a_single_tine() {
+    fn parallel_currents_cancel_for_common_motion() {
+        for key in LOW..=HIGH {
+            let mut p = coils(key, 0.0018, 0.0024, 0.08, 1. / 441000.);
+            for y in [0.0001, -0.0001, 0.00002, 0.] {
+                p.sense([y; WIDTH], [0.; WIDTH]);
+                let n = p.count[0];
+                let drive = -n * p.branch[0];
+                let force = p.force([drive; WIDTH]).0[0];
+                let rest = p.bias[0] * (p.gradient[0] - p.static_gradient[0]);
+                // For three identical coils the sum can round before
+                // force() subtracts it with a fused multiply-add. Bound
+                // the rounding of the drive and of the final force.
+                if n == 3. {
+                    let bound = f64::EPSILON * ((drive * p.gradient[0]).abs() + rest.abs());
+                    assert!((force - rest).abs() <= bound, "key {key}, y = {y}");
+                } else {
+                    // Multiplying by one or two is exact here.
+                    assert_eq!(force, rest);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_currents_oppose_a_single_tine() {
         let dt = 1. / 441000.;
         for key in [LOW, 23, 45, 96, 99] {
             let mut p = coils(key, 0.0018, 0.0024, 0.08, dt);
             let n = p.count[0];
             let flux = p.sense([0.0001; WIDTH], [0.; WIDTH])[0];
             let rest = p.bias[0] * (p.gradient[0] - p.static_gradient[0]);
-            // All n tines make the same motion with the jack open.
-            assert_eq!(p.force([-n * p.branch[0]; WIDTH]).0[0], rest);
             // One tine moves. The other branches provide a return path.
             let reaction = p.force([-p.branch[0]; WIDTH]).0[0] - rest;
             assert!(reaction < 0.);

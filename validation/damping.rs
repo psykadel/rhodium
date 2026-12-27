@@ -96,19 +96,49 @@ fn motion(samples: &[f64], key: u8, t: f64) -> [(f64, f64); 3] {
     })
 }
 
-fn main() {
-    let data = fs::read(env::args().nth(1).expect("path to 44.1 kHz mono f32le")).unwrap();
+fn targets(input: &str) -> [[(f64, f64); 2]; FALLS.len()] {
+    if input == "--archived" {
+        // Each observed crossing is repeated for all four simulated velocities.
+        // Read only the observations. The model columns are recomputed below.
+        let mut rows = include_str!("release-88.csv")
+            .lines()
+            .skip(1)
+            .map(|line| line.split(',').collect::<Vec<_>>())
+            .filter(|row| row[2] == "36");
+        let observed = FALLS.map(|(key, t)| {
+            [12, 21].map(|loss| {
+                let row = rows.next().expect("missing archived crossing");
+                assert_eq!(row[0].parse::<u8>().unwrap(), key);
+                assert_eq!(row[1].parse::<f64>().unwrap(), t);
+                assert_eq!(row[3].parse::<u8>().unwrap(), loss);
+                (row[4].parse().unwrap(), row[6].parse().unwrap())
+            })
+        });
+        assert!(rows.next().is_none());
+        return observed;
+    }
+    let data = fs::read(input).unwrap();
     let x = data
         .as_chunks::<4>()
         .0
         .iter()
         .map(|&b| f32::from_le_bytes(b) as f64)
         .collect::<Vec<_>>();
+    FALLS.map(|(key, t)| {
+        let target = motion(&x, key, t);
+        [1, 2].map(|i| (target[i].0 - target[0].0, target[i].1))
+    })
+}
+
+fn main() {
+    let input = env::args()
+        .nth(1)
+        .expect("--archived or a path to 44.1 kHz mono f32le");
+    let observed = targets(&input);
     let mut piano = Instrument::new(RATE, Quality::Live);
     let mut errors = Vec::new();
     println!("midi,seconds,velocity,loss_db,observed_ms,model_ms,observed_cents,model_cents");
-    for (key, t) in FALLS {
-        let target = motion(&x, key, t);
+    for ((key, t), target) in FALLS.into_iter().zip(observed) {
         for velocity in [36, 72, 100, 124] {
             piano.panic();
             piano.strike(key, velocity as f64 / 127., 0.);
@@ -122,7 +152,7 @@ fn main() {
                 .collect();
             let model = motion(&y, key, 0.25);
             for (i, loss) in [(1, 12), (2, 21)] {
-                let (rt, rp) = (target[i].0 - target[0].0, target[i].1);
+                let (rt, rp) = target[i - 1];
                 let (mt, mp) = (model[i].0 - model[0].0, model[i].1);
                 println!("{key},{t},{velocity},{loss},{rt:.3},{mt:.3},{rp:.3},{mp:.3}");
                 errors.push((loss, (mt - rt).abs(), (mp - rp).abs()));

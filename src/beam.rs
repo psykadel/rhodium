@@ -2,11 +2,13 @@
 //! Basis functions are exact clamped/free solutions of the uniform beam.
 //! Dimensionless axial coordinate, SI throughout after solving for length.
 use std::f64::consts::{PI, TAU};
+use std::sync::LazyLock;
 const STEEL_E: f64 = 2.0e11;
 const RHO: f64 = 7850.;
 const DIA: f64 = 0.00159;
 const N: usize = 10;
 type Matrix = [[f64; N]; N];
+type Basis = [(f64, f64); N];
 
 #[derive(Default, Clone, Copy)]
 pub struct Mode {
@@ -29,6 +31,31 @@ fn shape(j: usize, x: f64) -> (f64, f64) {
     let hyp = plus + 0.5 * (1. + a) * (-u).exp();
     let trig = u.cos() - a * u.sin();
     (hyp - trig, b * b * (hyp + trig))
+}
+
+fn samples(x: f64) -> Basis {
+    std::array::from_fn(|j| shape(j, x))
+}
+
+// All 88 tines use the same dimensionless basis at the integration
+// points. Only the taper, tuning spring and strike patch depend on the
+// key. Prepare the grid once at instrument setup, outside the audio loop.
+fn sections(detailed: bool) -> &'static [(f64, Basis)] {
+    fn grid(steps: usize) -> Vec<(f64, Basis)> {
+        (0..steps)
+            .map(|p| {
+                let x = (p as f64 + 0.5) / steps as f64;
+                (x, samples(x))
+            })
+            .collect()
+    }
+    static FULL: LazyLock<Vec<(f64, Basis)>> = LazyLock::new(|| grid(256));
+    static COARSE: LazyLock<Vec<(f64, Basis)>> = LazyLock::new(|| grid(96));
+    if detailed {
+        &FULL
+    } else {
+        &COARSE
+    }
 }
 fn mult(a: &Matrix, b: &Matrix, n: usize) -> Matrix {
     let mut c = [[0.; N]; N];
@@ -124,8 +151,8 @@ pub fn modes(hz: f64, r: f64, detailed: bool) -> (f64, [Mode; N]) {
     let n = if detailed { 10 } else { 8 };
     let mut m = [[0.; N]; N];
     let mut k = m;
-    let steps = if detailed { 256 } else { 96 };
-    let samples = |x: f64| -> [(f64, f64); N] { std::array::from_fn(|j| shape(j, x)) };
+    let grid = sections(detailed);
+    let steps = grid.len() as f64;
     let (mass_ratio, centre) = loading(r);
     // Two-point Gauss rule over the winding. A roughly 4 mm spring
     // occupies a much larger fraction of the shortest tines.
@@ -133,14 +160,12 @@ pub fn modes(hz: f64, r: f64, detailed: bool) -> (f64, [Mode; N]) {
     let left = samples(centre - half_node);
     let right = samples(centre + half_node);
     let taper = 0.105 + 0.125 * r;
-    for p in 0..steps {
-        let x = (p as f64 + 0.5) / steps as f64;
+    for &(x, ref values) in grid {
         let d = 1. + (0.67 + 0.18 * r) * (1. - x / taper).max(0.).powi(2);
-        let values = samples(x);
         for i in 0..n {
             for j in 0..n {
-                m[i][j] += values[i].0 * values[j].0 * d * d / steps as f64;
-                k[i][j] += values[i].1 * values[j].1 * d.powi(4) / steps as f64;
+                m[i][j] += values[i].0 * values[j].0 * d * d / steps;
+                k[i][j] += values[i].1 * values[j].1 * d.powi(4) / steps;
             }
         }
     }

@@ -151,26 +151,45 @@ fn partials(x: &[f64], nominal: f64, centre: f64) -> Partials {
     }
 }
 
-// The short onset need not be periodic. Sum power on an auditory
-// frequency scale, splitting bins between adjacent bands before taking
-// the normalized magnitude distance.
-fn attack(x: &[f64], centre: f64, duration: f64) -> ([f64; 37], [f64; 3]) {
+const FFT_SIZE: usize = 8192;
+fn window_power(x: &[f64], centre: f64, duration: f64) -> Vec<f64> {
     let n = frames(duration);
     let i = frames(centre - 0.5 * duration);
     let window = x[i..i + n]
         .iter()
         .enumerate()
         .map(|(j, v)| v * (1. - (TAU * j as f64 / (n - 1) as f64).cos()));
-    let power = analysis::spectrum(window, 8192);
+    analysis::spectrum(window, FFT_SIZE)
+}
+
+fn treble_power(power: &[f64]) -> [f64; 3] {
+    [1000., 2000., 4000.].map(|start| {
+        let bin = |hz: f64| (hz * FFT_SIZE as f64 / RATE).ceil() as usize;
+        power[bin(start)..bin(2. * start)].iter().sum()
+    })
+}
+
+// The impact can have the right spectral shape but be too quiet relative
+// to the ringing tine. Reference its first 6 ms to the note at 10–190 ms.
+fn impact(x: &[f64]) -> [f64; 3] {
+    let power = window_power(x, 0.003, 0.006);
+    let body = &x[frames(0.01)..frames(0.19)];
+    let rms = norm(body) / (body.len() as f64).sqrt();
+    // Positive frequencies of a real signal carry half the energy in
+    // these bands. The doubled Hann window has squared sum 1.5 (N - 1).
+    let window_energy = 1.5 * (frames(0.006) - 1) as f64;
+    let scale = 2. / (FFT_SIZE as f64 * window_energy);
+    treble_power(&power).map(|p| db((p * scale).sqrt() / rms.max(1e-14)).max(-60.))
+}
+
+// The short onset need not be periodic. Sum power on an auditory
+// frequency scale, splitting bins between adjacent bands before taking
+// the normalized magnitude distance.
+fn attack(x: &[f64], centre: f64, duration: f64) -> ([f64; 37], [f64; 3]) {
+    let power = window_power(x, centre, duration);
     let mut bands = [0.; 37];
-    let mut treble = [0.; 3];
     for (j, p) in power.iter().enumerate() {
-        let hz = j as f64 * RATE / 8192.;
-        for (octave, start) in treble.iter_mut().zip([1000., 2000., 4000.]) {
-            if (start..start * 2.).contains(&hz) {
-                *octave += p;
-            }
-        }
+        let hz = j as f64 * RATE / FFT_SIZE as f64;
         let erb = 21.4 * (1. + 0.00437 * hz).log10() / 1.25;
         let b = erb as usize;
         bands[b] += (1. - erb.fract()) * p;
@@ -179,8 +198,26 @@ fn attack(x: &[f64], centre: f64, duration: f64) -> ([f64; 37], [f64; 3]) {
     let total = bands.iter().sum::<f64>().max(1e-25);
     (
         bands.map(|p| (p / total).sqrt()),
-        treble.map(|p| db((p / total).sqrt()).max(-55.)),
+        treble_power(&power).map(|p| db((p / total).sqrt()).max(-55.)),
     )
+}
+
+// On B3 and higher, measure the low ringing below the struck fork.
+// Leave room for the tone bar and keep the level relative to the note
+// in each window. This band can also contain noise in a real recording.
+fn low_ringing(x: &[f64], nominal: f64) -> [f64; 3] {
+    let band = 35.0..195f64.min(0.40 * nominal);
+    [0.08, 0.15, 0.24].map(|centre| {
+        let power = window_power(x, centre, 0.12);
+        let low: f64 = power
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| band.contains(&(*j as f64 * RATE / FFT_SIZE as f64)))
+            .map(|(_, p)| p)
+            .sum();
+        let total = power.iter().sum::<f64>().max(1e-25);
+        db((low / total).sqrt()).max(-55.)
+    })
 }
 
 fn distance(a: &[f64], b: &[f64]) -> f64 {
@@ -205,7 +242,7 @@ fn first_peak(x: &[f64], key: u8, nominal: f64) -> f64 {
     i as f64 * 1000. / RATE
 }
 
-const METRICS: [&str; 15] = [
+const METRICS: [&str; 17] = [
     "attack_distance",
     "peak_ms",
     "pitch_cents",
@@ -221,6 +258,8 @@ const METRICS: [&str; 15] = [
     "loss_12350_db",
     "loss_16350_db",
     "treble_attack_db",
+    "low_ringing_db",
+    "impact_db",
 ];
 type Scores = [f64; METRICS.len()];
 fn compare(reference: &[f64], model: &[f64], key: u8, known_polarity: bool) -> Scores {
@@ -243,6 +282,12 @@ fn compare(reference: &[f64], model: &[f64], key: u8, known_polarity: bool) -> S
     }
     scores[0] = spectral / 3.;
     scores[14] = (treble / 6.).sqrt();
+    if key >= 59 && a.len().min(b.len()) >= frames(0.30) {
+        scores[15] = distance(&low_ringing(a, nominal), &low_ringing(b, nominal)) / 3f64.sqrt();
+    }
+    if a.len().min(b.len()) >= frames(0.19) {
+        scores[16] = distance(&impact(a), &impact(b)) / 3f64.sqrt();
+    }
     if known_polarity {
         scores[1] = (first_peak(a, key, nominal) - first_peak(b, key, nominal)).abs();
     }
@@ -439,6 +484,65 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn impact_measures_the_attack_level_relative_to_the_body() {
+        // A 3 kHz impact at one tenth the amplitude of the sustained tone.
+        let mut x: Vec<_> = (0..frames(0.2))
+            .map(|i| {
+                let t = TAU * i as f64 / RATE;
+                if i < frames(0.006) {
+                    0.1 * (3000. * t).sin()
+                } else {
+                    (500. * t).sin()
+                }
+            })
+            .collect();
+        assert!((impact(&x)[1] + 20.).abs() < 0.01);
+        x[..frames(0.006)].fill(0.);
+        assert_eq!(impact(&x), [-60.; 3]);
+    }
+
+    #[test]
+    fn bass_retains_the_short_impact_across_playing_strengths() {
+        // First 6 ms of jRhodes3d A_029__F1 and A_040__E2, layers 1, 2,
+        // 3 and 5. Use a broad tolerance for EQ and estimated velocities.
+        let mut piano = Instrument::new(RATE, Quality::Live);
+        for (key, velocity, recorded) in [
+            (29, 120, [-26.02, -40.03, -47.20]),
+            (29, 100, [-33.63, -40.59, -48.49]),
+            (29, 80, [-36.47, -56.76, -60.]),
+            (29, 36, [-50.56, -60., -60.]),
+            (40, 120, [-25.33, -38.33, -60.]),
+            (40, 100, [-25.72, -39.30, -60.]),
+            (40, 80, [-27.88, -44.70, -60.]),
+            (40, 36, [-36.81, -46.41, -60.]),
+        ] {
+            piano.panic();
+            piano.strike(key, f64::from(velocity) / 127., 0.);
+            let x: Vec<_> = (0..frames(0.2))
+                .map(|_| f64::from(piano.sample()))
+                .collect();
+            let error = distance(&recorded, &impact(align(&x))) / 3f64.sqrt();
+            assert!(
+                error < 8.,
+                "key {key} at velocity {velocity} differs by {error} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn low_ringing_tracks_a_quiet_resonance_below_the_fork() {
+        let x: Vec<_> = (0..frames(0.3))
+            .map(|i| {
+                let t = TAU * i as f64 / RATE;
+                (880. * t).sin() + 0.01 * (90. * t).cos()
+            })
+            .collect();
+        for level in low_ringing(&x, 880.) {
+            assert!((level + 40.).abs() < 0.01);
+        }
+    }
+
     #[test]
     fn finds_a_weak_fundamental_and_relative_phase() {
         for nominal in [43.65, 196., 2093.] {

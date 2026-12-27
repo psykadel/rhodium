@@ -40,7 +40,8 @@ const MASS: f64 = 0.14;
 const GRADIENT: f64 = 0.14;
 // The shorter waves are strongest towards the treble end. Their
 // projections onto the two alternating pickup strings differ in sign.
-const FAST_GRADIENT: f64 = 2.75 * GRADIENT;
+// Fit one shared sensitivity to the 1–8 kHz energy at the attack.
+const FAST_GRADIENT: f64 = 3.35 * GRADIENT;
 const TREBLE: f64 = -0.5;
 
 #[derive(Clone, Copy)]
@@ -49,8 +50,11 @@ pub(crate) struct Location([f64; N]);
 impl Location {
     pub fn new(key: u8) -> Self {
         let r = crate::scale_position(key);
-        let weight = r.clamp(0., 1.).powi(3);
-        let participation = 0.11 * (0.18 + 1.95 * weight);
+        // The low modes are already audible under the middle register.
+        // Their coupling grows more gradually towards the shortest tines
+        // than the separate 225/506 Hz pair below.
+        let position = r.clamp(0., 1.);
+        let participation = 0.025 + 0.157 * position.powi(2);
         // Smooth envelopes and spatial nodes along the treble rail.
         let k = key as f64;
         let wave = |centre: f64, span: f64| (PI * (k - centre) / span).cos();
@@ -72,7 +76,7 @@ impl Location {
                 rise * (1. - 0.55 * end) * fast[i - SLOW]
             } else {
                 // A smooth treble-weighted projection with a node near F6.
-                0.92 * weight * (3. * PI * r - PI / 24.).cos()
+                0.92 * position.powi(3) * (3. * PI * r - PI / 24.).cos()
             }
         }))
     }

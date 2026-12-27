@@ -42,6 +42,12 @@ fn measure(rate: usize) {
                     .iter()
                     .position(|x| x[channel] >= 0.01 * peak)
                     .unwrap();
+                // Guard the event-to-signal path only. The original engine
+                // reached 1% of peak within 1.5 ms at 44.1–192 kHz.
+                assert!(
+                    first - at <= rate / 500,
+                    "onset later than 2 ms at {rate} Hz, key {key}, velocity {v}, channel {channel}"
+                );
                 values.push(first - at);
             }
         }
@@ -119,7 +125,7 @@ fn main() {
         None => {}
     }
     println!("hz,preset,strikes,p50_ms,p99_ms,max_ms");
-    for rate in [44100, 48000, 96000, 192000] {
+    for rate in [32000, 44100, 48000, 88200, 96000, 176400, 192000] {
         measure(rate);
     }
 }

@@ -2,6 +2,8 @@
 
 Rhodium models the electrical output of a Mark I. The [instrument model](../MODEL.md) extends the original 73 keys to A0–C8. Measurements on the shared range guided the extension. The fifteen extra notes have estimated regulation. No Rhodes recordings play in the app.
 
+For the revised sound and playback checks see [Rhodes regulation](REGULATION.md). The comparison tables here document the earlier Stage 88 and its original Apple Silicon timings.
+
 ## Listen
 
 `sh validation/preview.sh` renders [one performance](score.rs) through both presets. The two 24-bit WAVs in `target/studio-preview/` have the same 105 strikes, pedal motion and timing. Each file has a single level adjustment to −19 LUFS. **Dry** matches the jack sample for sample before that adjustment. **Lush** adds preamp, modulation, delay and reverb. Listen for the soft opening, harder strikes around 15–19 seconds and the decay of the last chord.
@@ -14,7 +16,7 @@ Two passages of [J3PO’s performance](https://www.youtube.com/watch?v=-pnBR0Ec7
 
 The [1977 Stage 73 recordings](https://sfzinstruments.github.io/pianos/jrhodes3d/) cover 15 pitches and 65 strikes. [Jeff Learman’s notes](https://github.com/sfzinstruments/jlearman.jRhodes3d#sampling-details) describe a harp signal with EQ and level edits. The comparison uses the recordings as distributed. Many of these takes informed the fit, so these are calibration errors. Eleven velocity layers were initially set aside. Their results have since been inspected.
 
-The [analyzer](../src/bin/voicing.rs) uses the same [method](VOICING.md#method) for the [previous 73-key model](voicing-after.csv) and [current model](voicing-88.csv). It accounts for the different pickup winding groups when measuring phase. The additional treble score measures relative energy in the 1–2, 2–4 and 4–8 kHz bands over the first 0–12 and 5–41 ms. It takes the RMS of the six level differences with a floor of −55 dB.
+The [analyzer](../src/bin/voicing.rs) uses the same [method](VOICING.md#method) for the [previous 73-key model](voicing-after.csv) and [first Stage 88 model](voicing-88.csv). It accounts for the different pickup winding groups when measuring phase. The additional treble score measures relative energy in the 1–2, 2–4 and 4–8 kHz bands over the first 0–12 and 5–41 ms. It takes the RMS of the six level differences with a floor of −55 dB.
 
 | Median absolute error or distance | Stage 73 | Stage 88 | Takes closer / usable |
 | --- | ---: | ---: | ---: |
@@ -87,6 +89,20 @@ The [solver comparison](solver-88.csv) uses all 88 keys at initial velocities 36
 
 ## Reproduce
 
+The headless engine runs on Linux and macOS. `cargo run --release --bin lab -- live 48000 64 score` times Rhodes setup separately, then plays the preview MIDI through Touch +3 and Lush. It checks that all strikes reached the instrument and all keys and the pedal were released. Events can fall inside a buffer. The macOS host timing test below also exercises the app’s controls, with input arriving at callback boundaries.
+
+The [continuous playback test](soak.rs) plays the same 105-strike passage on a single instrument with changing touch, controls and effects. It checks for dropped strikes, stuck keys, out-of-range samples and heap activity in the playback loop. The last pass must decay to silence without a reset. Pass a count after `soak` to repeat the 34-second passage. For example, 108 passes render just over an hour of audio. The CSV reports wall times including the sample checks, so use `lab live` for the normal rendering cost.
+
+The `response` command below also checks the 32, 88.2 and 176.4 kHz rates. It fails if any strike takes longer than 2 ms to reach 1% of its peak, measured from the requested MIDI frame in both Dry and Lush. This is a signal onset check, independent of how fast the computer renders the buffer.
+
+Run `cargo test --release --lib all_midi_velocities -- --ignored --nocapture` to check the natural touch curve at 44.1 and 48 kHz. It reports the largest step between velocities and the narrowest dynamic range on any key. The guardrails of less than 0.5 dB per step and more than 22 dB of range preserve the previous model's response to soft playing. The recordings have level edits and cannot establish the acoustic dynamic range.
+
+Pass a Git revision to compare the current engine with a specific baseline. For example, `sh validation/voicing.sh cb3dfd9` uses the previous Stage 88 tuning. Run `sh validation/listen.sh` afterwards for the level-matched comparison. Both scripts use the same pair of engines.
+
+The analyzer now also reports `impact_db`. It measures how loud the first 6 ms are in the 1–2, 2–4 and 4–8 kHz bands relative to the whole note at 10–190 ms. The score is the RMS difference between the three band levels in dB, with a −60 dB floor. The older treble score normalizes each window separately, so it can miss a quiet impact with the right spectral balance. Filtering and edits at the start of a recording can affect both scores.
+
+The release comparison reads the observed crossings in [release-88.csv](release-88.csv) when `target/herweg.f32` is absent. The archived times and pitches are rounded to 0.001 ms and 0.001 cents. Both engines render the strikes afresh. Run `target/voicing-report/after/damping --archived` to repeat this check without the recording.
+
 Use Rust and FFmpeg on macOS. The video also requires a macOS OpenGL context. Follow the [recording setup](VOICING.md#reproduce) to download the references for `sh validation/voicing.sh`. Its before column uses the archived original commit. The Stage 73 column above uses the later calibration preserved in `voicing-after.csv`.
 
 ```sh
@@ -108,4 +124,7 @@ rustc --edition=2021 -O --extern rhodium=target/studio-preview/librhodium.rlib \
     validation/response.rs -o target/studio-preview/response
 target/studio-preview/response
 target/studio-preview/response --mono
+rustc --edition=2021 -O --extern rhodium=target/studio-preview/librhodium.rlib \
+    validation/soak.rs -o target/studio-preview/soak
+target/studio-preview/soak 2
 ```

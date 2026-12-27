@@ -15,6 +15,7 @@ pub const LOW: u8 = 21;
 pub const HIGH: u8 = 108;
 pub const KEYS: usize = (HIGH - LOW + 1) as usize;
 const _: () = assert!(KEYS.is_multiple_of(WIDTH));
+const _: () = assert!(KEYS / WIDTH < u32::BITS as usize);
 
 // Permit SIMD in the solver even on the baseline Intel target. Mandatory
 // fused rounding there would introduce a scalar libm call per product.
@@ -102,6 +103,9 @@ impl Decimator {
 
 pub struct Instrument {
     banks: Vec<Bank>,
+    // A strike or lifted rail wakes a bank. Only the periodic quiet
+    // check can put a ringing bank back to sleep after note-off.
+    active_banks: u32,
     attacks: [u32; KEYS],
     pedal: f64,
     rail: f64,
@@ -114,6 +118,7 @@ pub struct Instrument {
     target: (f64, f64),
     frames: usize,
     resting: bool,
+    pedal_settled: bool,
 }
 impl Instrument {
     pub fn new(rate: f64, quality: Quality) -> Self {
@@ -133,6 +138,7 @@ impl Instrument {
         assert!((1..=48).contains(&os));
         let rate = rate * os as f64;
         Self {
+            active_banks: 0,
             attacks: [0; KEYS],
             banks: (0..KEYS / WIDTH)
                 .map(|bank| {
@@ -152,6 +158,7 @@ impl Instrument {
             target: (0.8, 1.),
             frames: 0,
             resting: true,
+            pedal_settled: true,
         }
     }
     pub fn controls(&mut self, volume: f64, bass: f64) {
@@ -162,6 +169,7 @@ impl Instrument {
         if let Some(bank) = self.banks.get_mut(index / WIDTH) {
             if velocity > 0. {
                 self.resting = false;
+                self.active_banks |= 1 << (index / WIDTH);
                 bank.strike(
                     index % WIDTH,
                     velocity,
@@ -181,7 +189,9 @@ impl Instrument {
         self.strike(key, 0., 0.);
     }
     pub fn sustain(&mut self, travel: f64) {
-        self.pedal = travel.clamp(0., 1.);
+        let pedal = travel.clamp(0., 1.);
+        self.pedal_settled &= self.pedal == pedal;
+        self.pedal = pedal;
     }
     pub fn all_off(&mut self) {
         for k in self.banks.iter_mut().flat_map(|b| &mut b.keys) {
@@ -190,6 +200,8 @@ impl Instrument {
     }
     pub fn panic(&mut self) {
         self.resting = true;
+        self.active_banks = 0;
+        self.pedal_settled = true;
         self.pedal = 0.;
         self.rail = 0.;
         self.harp.reset();
@@ -222,21 +234,31 @@ impl Instrument {
         // Moving the pedal before the first strike changes damper
         // clearance, but a stationary harp produces no flux change.
         if self.resting {
-            for key in self.banks.iter_mut().flat_map(|b| &mut b.keys) {
-                key.rest_pedal(self.pedal, self.os);
+            if !self.pedal_settled {
+                self.pedal_settled = true;
+                for key in self.banks.iter_mut().flat_map(|b| &mut b.keys) {
+                    // Every damper must advance, even if the first is still moving.
+                    self.pedal_settled &= key.rest_pedal(self.pedal, self.os);
+                }
             }
             self.circuit.volume = self.target.0;
             self.circuit.bass = self.target.1;
             return 0.;
         }
+        // Even partial pedal travel exposes every tine to the rail.
+        // The offline calibration instrument can have just one bank.
+        if self.pedal > 0. {
+            self.active_banks = (1 << self.banks.len()) - 1;
+        }
         for _ in 0..self.os {
             let mut flux = [0.; 2];
             let mut sum = 0.;
             let mut returns = [0.; GROUPS];
-            for section in &mut self.banks {
-                if self.pedal == 0. && !section.keys.iter().any(|k| k.active) {
-                    continue;
-                }
+            // Visit the set bits in key order to preserve summation order.
+            let mut remaining = self.active_banks;
+            while remaining != 0 {
+                let section = &mut self.banks[remaining.trailing_zeros() as usize];
+                remaining &= remaining - 1;
                 let drive = std::array::from_fn(|i| {
                     let group = section.groups[i];
                     self.circuit.current[usize::from(group >= MAIN)] - self.returns[group]
@@ -263,19 +285,21 @@ impl Instrument {
         self.frames += 1;
         if self.frames & 1023 == 0 && self.pedal == 0. {
             let harp_at_rest = self.harp.rest_if_quiet();
-            let mut still = true;
-            for section in &mut self.banks {
+            self.active_banks = 0;
+            for (bank, section) in self.banks.iter_mut().enumerate() {
                 for i in 0..WIDTH {
                     let k = &section.keys[i];
                     if k.active && !k.held && section.quiet(i) {
                         section.clear(i);
                     }
-                    still &= !section.keys[i].active;
+                    if section.keys[i].active {
+                        self.active_banks |= 1 << bank;
+                    }
                 }
             }
             // Wait for the last change of linkage and the jack's
             // electrical transient, including the decimator tail.
-            if harp_at_rest && still && self.circuit.quiet() {
+            if harp_at_rest && self.active_banks == 0 && self.circuit.quiet() {
                 self.panic();
             }
         }
@@ -299,6 +323,7 @@ impl Instrument {
     /// Reduce a measurement run to one fork. Called only by the offline fitter.
     pub fn trial(&mut self, key: u8, offset: f64, ratio: f64) {
         self.banks.truncate(1);
+        self.active_banks = 0;
         let setup = Fork::configured(key, 1. / self.rate, true, Some((offset, ratio)));
         self.banks[0] = Bank::new(std::array::from_fn(|_| setup.clone()));
     }
@@ -341,12 +366,44 @@ mod tests {
         }
     }
     #[test]
+    fn high_resolution_strikes_stay_smooth_when_cc88_wraps() {
+        use midi::{Decoder, Queue};
+        let mut piano = Instrument::new(48000., Quality::Live);
+        let mut decoder = Decoder::default();
+        let queue = Queue::new();
+        // Cross the boundary between two note-on velocities one low bit
+        // at a time. Include the shallowest and steepest bass transitions
+        // in the 48 kHz sweep, a light E2 and a hard C5.
+        for (key, upper, acceleration) in [(22, 3, 0), (30, 19, 64), (40, 36, 64), (72, 120, 127)] {
+            let mut last = 0.;
+            for (high, low) in [(upper - 1, 126), (upper - 1, 127), (upper, 0), (upper, 1)] {
+                piano.panic();
+                queue.push(0, &[0xb0, 19, acceleration, 88, low, 0x90, key, high]);
+                queue.dispatch(0, &mut decoder, &mut piano);
+                rms(&mut piano, 480);
+                let level = rms(&mut piano, 9120);
+                if last > 0. {
+                    let step = 20. * (level / last).log10();
+                    assert!(
+                        step > 0. && step < 0.01,
+                        "key {key}, velocity {high}, CC88 {low}, step {step} dB"
+                    );
+                }
+                assert!(level > 0.);
+                last = level;
+            }
+        }
+    }
+    #[test]
     #[ignore = "renders 11,176 strikes at each live rate"]
     fn all_midi_velocities_increase_the_sounded_level() {
         for rate in [44100, 48000] {
             let mut p = Instrument::new(rate as f64, Quality::Live);
+            let mut largest_step = 0_f64;
+            let mut smallest_span = f64::INFINITY;
             for key in LOW..=HIGH {
                 let mut previous = 0.;
+                let mut quietest = 0.;
                 for velocity in 1..=127 {
                     p.panic();
                     p.strike(key, velocity as f64 / 127., 0.);
@@ -358,9 +415,28 @@ mod tests {
                         level > previous,
                         "{rate} Hz, key {key}, velocity {velocity}"
                     );
+                    if velocity == 1 {
+                        quietest = level;
+                    } else {
+                        let step = 20. * (level / previous).log10();
+                        assert!(
+                            step < 0.5,
+                            "{rate} Hz, key {key}, velocity {velocity} jumps by {step} dB"
+                        );
+                        largest_step = largest_step.max(step);
+                    }
                     previous = level;
                 }
+                // A monotone curve can still lose the soft end of the
+                // action. The original 88-key regulation spanned at least
+                // 23.7 dB on every key, with no step above 0.44 dB.
+                let span = 20. * (previous / quietest).log10();
+                assert!(span > 22., "{rate} Hz, key {key} spans only {span} dB");
+                smallest_span = smallest_span.min(span);
             }
+            println!(
+                "{rate} Hz, largest step {largest_step:.3} dB, smallest span {smallest_span:.2} dB"
+            );
         }
     }
 
@@ -421,6 +497,62 @@ mod tests {
         assert!((0..KEYS).all(|i| !p.sounding(i)));
         p.panic();
         assert_eq!(rms(&mut p, 500), 0.);
+    }
+    #[test]
+    fn skipping_idle_banks_matches_advancing_the_whole_harp() {
+        let mut sparse = Instrument::new(48000., Quality::Live);
+        let mut full = Instrument::new(48000., Quality::Live);
+        for frame in 0..8192 {
+            for p in [&mut sparse, &mut full] {
+                match frame {
+                    0 => p.strike(HIGH, 0.81, 0.),
+                    97 => p.strike(LOW, 0.60, 0.),
+                    322 => p.release(HIGH),
+                    1200 => p.sustain(0.25),
+                    1355 => p.all_off(),
+                    1700 => p.sustain(1.),
+                    1890 => p.strike(58, 0.7, 0.),
+                    2222 => p.sustain(0.),
+                    2565 => p.release(58),
+                    4100 => p.panic(),
+                    4357 => p.strike(62, 0.52, 0.),
+                    4500 => p.strike(63, 0.57, 0.),
+                    4600 => p.release(62),
+                    _ => {}
+                }
+            }
+            full.active_banks = (1 << full.banks.len()) - 1;
+            assert_eq!(sparse.sample(), full.sample(), "frame {frame}");
+            if frame % 64 == 0 {
+                for (i, bank) in sparse.banks.iter().enumerate() {
+                    assert_eq!(
+                        sparse.active_banks & (1 << i) != 0,
+                        bank.keys.iter().any(|k| k.active),
+                        "bank {i}, frame {frame}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn idle_dampers_park_and_resume_on_pedal_changes() {
+        let mut p = Instrument::new(48000., Quality::Live);
+        assert!(p.pedal_settled);
+        for travel in [1., 0.5, 0.] {
+            p.sustain(travel);
+            assert!(!p.pedal_settled);
+            assert_eq!(p.sample(), 0.);
+            p.sustain(travel);
+            assert!(!p.pedal_settled);
+            assert_eq!(rms(&mut p, 48000), 0.);
+            assert!(p.pedal_settled);
+            p.sustain(travel);
+            assert!(p.pedal_settled);
+        }
+        p.sustain(1.);
+        p.panic();
+        assert!(p.pedal_settled);
+        assert_eq!(p.pedal, 0.);
     }
     #[test]
     fn silent_pedal_travel_matches_the_full_solver() {
