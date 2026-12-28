@@ -1,10 +1,30 @@
 use super::*;
 mod panel;
+mod xray;
+pub(super) use xray::Cutaway;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     pub(super) fn CGContextSetAlpha(g: Id, a: f64);
     fn CGContextBeginTransparencyLayer(g: Id, aux: Id);
     fn CGContextEndTransparencyLayer(g: Id);
+    fn CGContextSetRGBStrokeColor(g: Id, r: f64, green: f64, b: f64, a: f64);
+    fn CGContextSetLineWidth(g: Id, width: f64);
+    fn CGContextSetLineCap(g: Id, cap: i32);
+    fn CGContextMoveToPoint(g: Id, x: f64, y: f64);
+    fn CGContextAddLineToPoint(g: Id, x: f64, y: f64);
+    fn CGContextStrokePath(g: Id);
+    fn CGContextAddCurveToPoint(g: Id, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64);
+    fn CGContextAddQuadCurveToPoint(g: Id, x1: f64, y1: f64, x: f64, y: f64);
+    fn CGContextStrokeEllipseInRect(g: Id, r: Rect);
+    fn CGContextDrawRadialGradient(
+        g: Id,
+        grad: Id,
+        centre: Point,
+        inner: f64,
+        end: Point,
+        outer: f64,
+        opts: u32,
+    );
     fn CGContextSetRGBFillColor(g: Id, r: f64, b: f64, c: f64, a: f64);
     fn CGContextFillRect(g: Id, r: Rect);
     fn CGContextFillEllipseInRect(g: Id, r: Rect);
@@ -330,98 +350,4 @@ pub(super) unsafe fn snapshot(view: Id, arg: &str) {
         msg!(bool,data,"writeToFile:atomically:",Id=>ns(&format!("target/{}.png",&arg[2..])),bool=>true)
     );
     send!(class!("NSGraphicsContext"),"setCurrentContext:",Id=>null_mut());
-}
-
-// The anatomy labels live in screen space. Only the far ends of their
-// leaders travel with the mechanism, so a fast phrase never shakes the type.
-pub(super) unsafe fn cutaway(
-    g: Id,
-    r: Rect,
-    anchors: [Point; 4],
-    pin: Point,
-    note: u8,
-    damper: &str,
-    energy: f32,
-) {
-    let scale = r.s.w / W;
-    let at = |x, y| pt(r.p.x + x * scale, r.p.y + y * scale);
-    let [hammer, tine, pickup, felt] = anchors;
-    let font = (scale * 14.).clamp(10., 22.);
-    let gold = 0xe6c18a;
-    let line = |p, q| panel::line(g, p, q, scale.max(0.65), 0x99856b);
-    let dot_at = |p: Point| {
-        dot(g, p.x, p.y, 4.2 * scale, 0x382614);
-        dot(g, p.x, p.y, 2.6 * scale, 0xffdda1);
-    };
-    // In a short window, put the two upper captions either side of the
-    // 348-point instrument selector. The side leaders can use the margins
-    // beyond the letterboxed image at the minimum 784 × 280 window size.
-    let compact = at(0., 84.).y - font < 58.;
-    let top = if compact { 263. / scale } else { 166. };
-    let side = 420_f64.max(210. / scale);
-    let callout = |x, y, title, caption, part: Point, elbow: Point| {
-        let label = at(x, y);
-        text(g, label.x, label.y, title, font * 1.18, WARM, UI);
-        text(
-            g,
-            label.x,
-            label.y + font * 1.5,
-            caption,
-            font,
-            0xb3b0ab,
-            "HelveticaNeue",
-        );
-        line(pt(label.x, elbow.y), elbow);
-        line(elbow, part);
-        dot_at(part);
-    };
-    let leader_y = 133_f64.max(56. / scale);
-    let upper = if compact { 73. } else { 84. };
-    let edge = if compact { 165. } else { 176. };
-    callout(
-        560. - side,
-        edge,
-        "Hammer",
-        "The tip strikes from below.",
-        hammer,
-        at(320., 225.),
-    );
-    callout(
-        560. - top,
-        upper,
-        "Steel tine",
-        "Shorter tines ring higher.",
-        tine,
-        at(455., leader_y),
-    );
-    callout(
-        560. + top,
-        upper,
-        "Magnetic pickup",
-        "The coil turns motion into voltage.",
-        pickup,
-        at(758., leader_y),
-    );
-    callout(560. + side, edge, "Damper", damper, felt, at(804., 225.));
-    let name = [
-        "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
-    ][(note % 12) as usize];
-    let hz = 440. * 2_f64.powf((note as f64 - 69.) / 12.);
-    let readout = at(560., 291.);
-    text(
-        g,
-        readout.x,
-        readout.y,
-        &format!("{name}{}   ·   {hz:.1} Hz", note / 12 - 1),
-        font,
-        gold,
-        UI,
-    );
-    if (r.p.x..r.p.x + r.s.w).contains(&pin.x) {
-        let elbow = at(560., 315.);
-        line(at(560., 305.), elbow);
-        line(elbow, pin);
-        dot(g, pin.x, pin.y, (6. + 4. * energy as f64) * scale, 0x563c1d);
-        dot_at(pin);
-    }
 }

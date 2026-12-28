@@ -5,12 +5,6 @@ use std::f64::consts::PI;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGContextSetRGBStrokeColor(g: Id, r: f64, green: f64, b: f64, a: f64);
-    fn CGContextSetLineWidth(g: Id, width: f64);
-    fn CGContextSetLineCap(g: Id, cap: i32);
-    fn CGContextMoveToPoint(g: Id, x: f64, y: f64);
-    fn CGContextAddLineToPoint(g: Id, x: f64, y: f64);
-    fn CGContextStrokePath(g: Id);
     fn CGBitmapContextCreate(
         p: Id,
         w: usize,
@@ -253,6 +247,41 @@ unsafe fn input(g: Id, s: &State) {
     }
 }
 
+unsafe fn cutaway_button(g: Id, on: bool, hot: bool) {
+    let (x, y) = (XRAY_X, XRAY_Y);
+    round(g, rect(x - 43., y - 18., 86., 36.), 18., 0x0b0b0b);
+    let edge = match (on, hot) {
+        (_, true) => 0xffe6b9,
+        (true, false) => 0xc49a62,
+        (false, false) => 0x4b4a48,
+    };
+    round(g, rect(x - 41., y - 16., 82., 32.), 16., edge);
+    let surface = match (on, hot) {
+        (true, false) => [0xffe4b9, 0xe4be80],
+        (true, true) => [0xfff2d7, 0xf2cb90],
+        (false, true) => [0x4e4236, 0x31281f],
+        (false, false) => [0x333334, 0x202021],
+    };
+    gradient(g, rect(x - 40., y - 15., 80., 30.), 15., &surface);
+    let ink = if on { 0x241e16 } else { WARM };
+    text(g, x + 11., y, "X-ray", 13., ink, UI);
+    // A small oscillation in the viewfinder.
+    let cx = x - 19.;
+    for dx in [-1., 1.] {
+        for dy in [-1., 1.] {
+            let corner = pt(cx + dx * 7., y + dy * 6.5);
+            line(g, corner, pt(cx + dx * 4., corner.y), 1.35, ink);
+            line(g, corner, pt(corner.x, y + dy * 3.5), 1.35, ink);
+        }
+    }
+    let [r, green, b] = rgb(if on { ink } else { GOLD });
+    CGContextSetRGBStrokeColor(g, r, green, b, 1.);
+    CGContextMoveToPoint(g, cx - 7., y);
+    CGContextAddCurveToPoint(g, cx - 2., y, cx - 3., y - 7., cx, y);
+    CGContextAddCurveToPoint(g, cx + 3., y + 7., cx + 2., y, cx + 7., y);
+    CGContextStrokePath(g);
+}
+
 pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
     let layout = PanelLayout::new(bounds, s.page);
     let top = layout.top;
@@ -274,29 +303,7 @@ pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
     );
     if s.page == Page::Rhodes {
         text(g, -178., -144., "Rhodes", 21., WARM, LOGO);
-        let on = s.panel.xray();
-        let (x, y) = (XRAY_X, XRAY_Y);
-        round(
-            g,
-            rect(x - 42., y - 16., 84., 32.),
-            16.,
-            if on { GOLD } else { 0x414142 },
-        );
-        if !on {
-            round(g, rect(x - 41., y - 15., 82., 30.), 15., 0x252526);
-        }
-        let ink = if on { 0x201e1b } else { WARM };
-        text(g, x + 10., y, "X-ray", 13., ink, UI);
-        // Four corners and a scan line.
-        let cx = x - 19.;
-        for dx in [-1., 1.] {
-            for dy in [-1., 1.] {
-                let corner = pt(cx + dx * 6., y + dy * 6.);
-                line(g, corner, pt(cx + dx * 3., corner.y), 1.3, ink);
-                line(g, corner, pt(corner.x, y + dy * 3.), 1.3, ink);
-            }
-        }
-        line(g, pt(cx - 7., y), pt(cx + 7., y), 1.3, ink);
+        cutaway_button(g, s.panel.xray(), over_xray(layout.local(s.cursor)));
         let levels = s.panel.controls.levels();
         round(g, rect(-91., -162., 182., 36.), 18., 0x0b0b0b);
         for (x, name, preset) in [(-44., "Lush", Preset::Lush), (44., "Dry", Preset::Dry)] {

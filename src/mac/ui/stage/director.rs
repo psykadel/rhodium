@@ -263,16 +263,25 @@ impl Rig {
         if arg == "--xray" {
             self.set_xray(true);
             let stage = &mut self.close;
-            for (note, velocity) in [(48, 75), (60, 115), (64, 80), (67, 82)] {
+            let xray = stage.xray.as_mut().unwrap();
+            // Catch the hammer rebounding from middle C with the outer
+            // octaves ringing under the pedal. Show both lights at once.
+            stage.travel[TREADLE] = 1.;
+            stage.travel[PUSHROD] = 1.;
+            for note in [28, 40, 88, 100] {
                 let i = note - LOW as usize;
                 stage.travel[i] = 1.;
-                stage.hit[i] = 128 + velocity;
+                stage.hit[i] = 128 + 96;
             }
-            stage
-                .xray
-                .as_mut()
-                .unwrap()
-                .step(0.105, &stage.hit, &stage.travel);
+            xray.step(0.105, &stage.hit, &stage.travel);
+            stage.travel[..KEYS].fill(0.);
+            xray.step(0.21, &stage.hit, &stage.travel);
+            for (note, velocity) in [(60, 122), (64, 91), (67, 98)] {
+                let i = note - LOW as usize;
+                stage.travel[i] = 1.;
+                stage.hit[i] = 256 + velocity;
+            }
+            xray.step(0.105, &stage.hit, &stage.travel);
             stage.compose();
         }
         self.director.pinned = arg.starts_with("--keys");

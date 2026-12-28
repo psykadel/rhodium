@@ -19,10 +19,10 @@ extern "C" {
     fn glEnable(e: u32);
     fn glClear(bits: u32);
     fn glDisable(cap: u32);
-    fn glPushClientAttrib(bits: u32);
-    fn glPopClientAttrib();
+    fn glFrontFace(mode: u32);
+    fn glDisableClientState(t: u32);
     fn glInterleavedArrays(format: u32, stride: i32, p: *const c_void);
-    fn glDrawArrays(mode: u32, first: i32, count: i32);
+    fn glTexEnvi(target: u32, name: u32, value: i32);
     fn glColor4f(r: f32, g: f32, b: f32, a: f32);
     fn glGetError() -> u32;
     fn glGenFramebuffersEXT(n: i32, p: *mut u32);
@@ -123,11 +123,11 @@ impl Camera {
         }
         Camera(a)
     }
-    fn matrix(&self) -> [f32; 16] {
+    fn matrix(&self, span: f32) -> [f32; 16] {
         let a = &self.0;
         let mut m = [0.; 16];
         for i in 0..4 {
-            m[i * 4] = 2. * a[12] * a[i];
+            m[i * 4] = 2. * a[12] * a[i] / span;
             m[i * 4 + 1] = -2. * a[12] * X as f32 / Y as f32 * a[i + 4];
             m[i * 4 + 2] = -a[8 + i];
             m[i * 4 + 3] = -a[8 + i];
@@ -205,11 +205,81 @@ unsafe fn upload(patch: &lid::Patch) {
     );
 }
 
+// One set of GPU resources per X-ray view. The indices and studio
+// lighting never change. Stream only the vertices of moving assemblies.
+struct CutawayBuffers {
+    texture: u32,
+    buffers: [u32; 2],
+}
+impl CutawayBuffers {
+    unsafe fn new(mesh: &xray::Mesh) -> Self {
+        let mut texture = 0;
+        glGenTextures(1, &mut texture);
+        glBindTexture(TEX, texture);
+        glTexParameteri(TEX, 0x2800, 0x2601);
+        glTexParameteri(TEX, 0x2801, 0x2601);
+        let (pixels, w, h) = mesh.texture();
+        glTexImage2D(
+            TEX,
+            0,
+            0x8058,
+            w as i32,
+            h as i32,
+            0,
+            BGRA,
+            REV,
+            pixels.as_ptr(),
+        );
+        let mut buffers = [0; 2];
+        glGenBuffers(2, buffers.as_mut_ptr());
+        glBindBuffer(ARRAY, buffers[0]);
+        glBufferData(
+            ARRAY,
+            std::mem::size_of_val(&mesh.points[..]) as isize,
+            null(),
+            0x88e8,
+        );
+        glBindBuffer(INDEX, buffers[1]);
+        let indices = mesh.indices();
+        glBufferData(
+            INDEX,
+            std::mem::size_of_val(indices) as isize,
+            indices.as_ptr().cast(),
+            0x88e4,
+        );
+        Self { texture, buffers }
+    }
+
+    unsafe fn draw(&self, mesh: &mut xray::Mesh, lens: &Camera, span: f32) {
+        glBindTexture(TEX, self.texture);
+        glBindBuffer(ARRAY, self.buffers[0]);
+        glBindBuffer(INDEX, self.buffers[1]);
+        let changed = mesh.take_changed();
+        if !changed.is_empty() {
+            let offset = std::mem::size_of_val(&mesh.points[..changed.start]);
+            let update = &mesh.points[changed];
+            glBufferSubData(
+                ARRAY,
+                offset as isize,
+                std::mem::size_of_val(update) as isize,
+                update.as_ptr().cast(),
+            );
+        }
+        glLoadMatrixf(lens.matrix(span).as_ptr());
+        glInterleavedArrays(0x2a29, 0, null()); // T2F_C4UB_V3F
+        let offset = mesh.draw.start * std::mem::size_of::<u16>();
+        glDrawElements(4, mesh.draw.len() as i32, 0x1403, offset as *const c_void);
+    }
+}
+
 pub(super) struct Orbit {
     grand: bool,
     ctx: Context,
     count: i32,
     open_count: i32,
+    stage_buffers: [u32; 2],
+    scene_tex: u32,
+    cutaway: [Option<CutawayBuffers>; 2],
     vertices: Vec<GpuVertex>,
     sides: Vec<Side>,
     background: Option<lid::Patch>,
@@ -411,6 +481,9 @@ impl Orbit {
                 ctx,
                 count: faces.len() as i32,
                 open_count,
+                stage_buffers: buf,
+                scene_tex: tex,
+                cutaway: [None, None],
                 vertices: Vec::new(),
                 sides,
                 background: lid.map(|maps| maps.background),
@@ -441,7 +514,7 @@ impl Orbit {
         parts: &[Part],
         pixels: &[u32],
         travel: &[f32; PARTS],
-        xray: Option<&xray::Xray>,
+        xray: Option<&mut xray::Xray>,
     ) -> bool {
         unsafe {
             let Some(_prev) = self.ctx.enter() else {
@@ -513,29 +586,45 @@ impl Orbit {
                 }
                 self.dirty = false;
             }
+            let h = xray.as_ref().map_or(Y, |x| x.rows);
+            glViewport(0, 0, X as i32, h as i32);
             glClear(0x4100);
-            glLoadMatrixf(view.matrix().as_ptr());
+            let span = xray.as_ref().map_or(1., |x| x.span);
+            glLoadMatrixf(view.matrix(span).as_ptr());
             let count = if xray.is_some() {
+                // The projection flips Y for AppKit's top-left origin.
+                glFrontFace(0x0900);
+                glEnable(0x0b44);
                 self.open_count
             } else {
                 self.count
             };
             glDrawElements(4, count, 0x1405, null());
             if let Some(xray) = xray {
-                // Preserve the textured stage's vertex pointers and VBO.
-                glPushClientAttrib(2); // GL_CLIENT_VERTEX_ARRAY_BIT
-                glDisable(TEX);
-                glBindBuffer(ARRAY, 0);
-                for (mesh, lens) in [(&xray.harp, view), (&xray.detail, &xray.lens)] {
-                    glLoadMatrixf(lens.matrix().as_ptr());
-                    glInterleavedArrays(0x2a23, 0, mesh.points.as_ptr().cast()); // C4UB_V3F
-                    glDrawArrays(7, 0, mesh.points.len() as i32); // QUADS
+                glTexEnvi(0x2300, 0x2200, 0x0104); // ADD warm light to sounding notes
+                for (slot, (mesh, lens)) in self
+                    .cutaway
+                    .iter_mut()
+                    .zip([(&mut xray.harp, view), (&mut xray.detail, &xray.lens)])
+                {
+                    let study = slot.get_or_insert_with(|| CutawayBuffers::new(mesh));
+                    study.draw(mesh, lens, span);
                 }
-                glPopClientAttrib();
+                glDisable(0x0b44);
+                glFrontFace(0x0901);
+                glTexEnvi(0x2300, 0x2200, 0x2100); // MODULATE
+                glBindTexture(TEX, self.scene_tex);
+                // Restore both bindings and pointers. The next frame may
+                // update the keyboard's VBO before drawing anything.
+                glBindBuffer(ARRAY, self.stage_buffers[0]);
+                glBindBuffer(INDEX, self.stage_buffers[1]);
+                glDisableClientState(0x8076);
+                glEnableClientState(0x8078);
+                glVertexPointer(3, 0x1406, 28, null());
+                glTexCoordPointer(4, 0x1406, 28, 12usize as *const c_void);
                 glColor4f(1., 1., 1., 1.);
-                glEnable(TEX);
             }
-            glReadPixels(0, 0, X as i32, Y as i32, BGRA, REV, self.image.as_mut_ptr());
+            glReadPixels(0, 0, X as i32, h as i32, BGRA, REV, self.image.as_mut_ptr());
             glGetError() == 0
         }
     }

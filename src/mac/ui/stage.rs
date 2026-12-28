@@ -8,6 +8,19 @@ mod lid;
 mod orbit;
 mod xray;
 pub(super) use director::Rig;
+
+// Decode only when the pointer reaches the X-ray button. If the user
+// clicks straight away (or opens with X-ray saved), LazyLock also handles
+// synchronous loading. Only the main thread touches the OpenGL context.
+pub(super) fn prepare_xray() {
+    static HOVER: std::sync::Once = std::sync::Once::new();
+    HOVER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("X-ray materials".into())
+            .spawn(xray::Mesh::prepare);
+    });
+}
+
 const X: usize = 3200;
 const Y: usize = 2000;
 // RHO3 writes the keys first. The grand has three pedals, the
@@ -66,24 +79,27 @@ extern "C" {
     fn CGContextSetRGBFillColor(g: Id, r: f64, b: f64, c: f64, a: f64);
     fn CGContextFillRect(g: Id, r: Rect);
 }
-unsafe fn canvas(buf: &mut [u32]) -> Id {
-    assert_eq!(buf.len(), X * Y);
+unsafe fn canvas(buf: &mut [u32], w: usize, h: usize) -> Id {
+    assert_eq!(buf.len(), w * h);
     let space = CGColorSpaceCreateDeviceRGB();
-    let ctx = CGBitmapContextCreate(buf.as_mut_ptr().cast(), X, Y, 8, X * 4, space, 0x2006);
+    let ctx = CGBitmapContextCreate(buf.as_mut_ptr().cast(), w, h, 8, w * 4, space, 0x2006);
     CGColorSpaceRelease(space);
     assert!(!ctx.is_null());
     ctx
 }
 fn decode(src: &[u8]) -> Vec<u32> {
-    let mut rgb = vec![0; X * Y];
+    decode_at(src, X, Y)
+}
+fn decode_at(src: &[u8], w: usize, h: usize) -> Vec<u32> {
+    let mut rgb = vec![0; w * h];
     unsafe {
         let d = CFDataCreate(null_mut(), src.as_ptr(), src.len() as isize);
         let reader = CGImageSourceCreateWithData(d, null_mut());
         assert!(!reader.is_null());
         let img = CGImageSourceCreateImageAtIndex(reader, 0, null_mut());
         assert!(!img.is_null());
-        let g = canvas(&mut rgb);
-        CGContextDrawImage(g, rect(0., 0., X as f64, Y as f64), img);
+        let g = canvas(&mut rgb, w, h);
+        CGContextDrawImage(g, rect(0., 0., w as f64, h as f64), img);
         CGContextRelease(g);
         CGImageRelease(img);
         CFRelease(reader);
@@ -320,9 +336,18 @@ impl Part {
     }
 }
 
-fn raster(vertices: &[Vertex], faces: &[Face], mut paint: impl FnMut(usize, f32, Face, Vertex)) {
+fn raster(vertices: &[Vertex], faces: &[Face], paint: impl FnMut(usize, f32, Face, Vertex)) {
+    raster_rows(vertices, faces, |_, _, _, row| row, paint);
+}
+fn raster_rows(
+    vertices: &[Vertex],
+    faces: &[Face],
+    span: impl Fn([Vertex; 3], f32, usize, std::ops::Range<usize>) -> std::ops::Range<usize>,
+    mut paint: impl FnMut(usize, f32, Face, Vertex),
+) {
     for &tri in faces {
-        let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = tri.map(|i| vertices[i]);
+        let corners = tri.map(|i| vertices[i]);
+        let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = corners;
         let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if area >= -1e-6 {
             continue;
@@ -334,7 +359,7 @@ fn raster(vertices: &[Vertex], faces: &[Face], mut paint: impl FnMut(usize, f32,
         let inv = area.recip();
         for y in iy..ey {
             let py = y as f32 + 0.5 - ay;
-            for x in ix..ex {
+            for x in span(corners, area, y, ix..ex) {
                 let px = x as f32 + 0.5 - ax;
                 let b = (px * (cy - ay) - py * (cx - ax)) * inv;
                 let c = (py * (bx - ax) - px * (by - ay)) * inv;
@@ -565,6 +590,9 @@ impl Stage {
     }
     pub fn compose(&mut self) {
         self.needs_pose = false;
+        if let Some(xray) = &mut self.xray {
+            xray.invalidate();
+        }
         if let Some(renderer) = &mut self.renderer {
             renderer.changed(&self.modified);
         }
@@ -731,9 +759,10 @@ impl Stage {
     }
     pub fn pick(&self, p: Point, bounds: Rect) -> Option<usize> {
         let r = Self::viewport(bounds);
+        let image = self.xray.as_ref().map_or(r, |xray| xray.image_rect(r));
         let x = ((p.x - r.p.x) / r.s.w * X as f64) as f32;
         let y = ((p.y - r.p.y) / r.s.h * Y as f64) as f32;
-        if !(0.0..X as f32).contains(&x) || !(0.0..Y as f32).contains(&y) {
+        if !(image.p.x..image.p.x + image.s.w).contains(&p.x) || !(0.0..Y as f32).contains(&y) {
             return None;
         }
         let (x, y) = match &self.xray {
@@ -749,44 +778,60 @@ impl Stage {
                 }
             }
         }
-        let [x, y, _] = if self.cam == cam {
-            [x, y, 0.]
-        } else {
-            self.cam
-                .screen(cam.at_keybed(x, y, if self.grand { 0.748 } else { 0.731 }))
+        let part_at = |x: f32, y: f32| {
+            if !(0.0..X as f32).contains(&x) || !(0.0..Y as f32).contains(&y) {
+                return None;
+            }
+            let id = self.front[y as usize * X + x as usize];
+            (id != STATIC).then_some(id as usize)
         };
-        if !(0.0..X as f32).contains(&x) || !(0.0..Y as f32).contains(&y) {
-            return None;
+        if self.cam == cam {
+            return part_at(x, y);
         }
-        let id = self.front[y as usize * X + x as usize];
-        (id != STATIC).then_some(id as usize)
+        let hit = |height| {
+            let [u, v, _] = self.cam.screen(cam.at_keybed(x, y, height));
+            part_at(u, v)
+        };
+        // The expanded X-ray view exposes keys at a grazing angle. A
+        // ray through a raised sharp can reach a neighbouring natural
+        // by the time it intersects the lower keybed.
+        if self.xray.is_some() {
+            if let Some(i) = hit(0.7416).filter(|&i| i < KEYS && black(LOW + i as u8)) {
+                return Some(i);
+            }
+        }
+        hit(if self.grand { 0.748 } else { 0.731 })
     }
     fn frame(&mut self) -> &mut [u32] {
         // Advance invisible keys too, but only shade a lens when it is drawn.
         if self.needs_pose {
             self.compose();
         }
-        if let Some(xray) = &mut self.xray {
-            xray.build();
-        }
+        let reuse = self.xray.as_mut().is_some_and(|x| x.reuse(self.view));
         if let Some(render) = &mut self.renderer {
-            if render.render(
-                &self.cam,
-                &self.view,
-                &self.parts,
-                &self.pixels,
-                &self.travel,
-                self.xray.as_deref(),
-            ) {
-                if let Some(xray) = &mut self.xray {
+            if reuse
+                || render.render(
+                    &self.cam,
+                    &self.view,
+                    &self.parts,
+                    &self.pixels,
+                    &self.travel,
+                    self.xray.as_deref_mut(),
+                )
+            {
+                let rows = self.xray.as_mut().map_or(Y, |xray| {
                     xray.gpu_ready();
-                }
-                return &mut render.image;
+                    xray.rows
+                });
+                return &mut render.image[..X * rows];
             }
             self.view = self.cam;
+            if let Some(xray) = &mut self.xray {
+                xray.invalidate();
+            }
         }
         if let Some(xray) = &mut self.xray {
-            return xray.software(self.cam, &self.pixels);
+            return xray.software(self.cam, &self.pixels, reuse);
         }
         &mut self.pixels
     }
@@ -799,11 +844,16 @@ impl Stage {
             CGContextSetAlpha(g, opacity);
         }
         let r = Self::viewport(bounds);
-        let context = canvas(self.frame());
+        if let Some(xray) = &mut self.xray {
+            xray.fit(r);
+        }
+        let frame = self.frame();
+        let context = canvas(frame, X, frame.len() / X);
+        let image_rect = self.xray.as_ref().map_or(r, |xray| xray.image_rect(r));
         let image = CGBitmapContextCreateImage(context);
         CGContextTranslateCTM(g, 0., bounds.s.h);
         CGContextScaleCTM(g, 1., -1.);
-        CGContextDrawImage(g, r, image);
+        CGContextDrawImage(g, image_rect, image);
         CGImageRelease(image);
         CGContextRelease(context);
         CGContextRestoreGState(g);

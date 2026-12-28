@@ -27,9 +27,15 @@ In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the
 
 ## Rhodes X-ray
 
-Choose **X-ray** in Rhodes settings (⌘,) to open the lid. Play a chord to light up its parts. The camera follows the newest strike and highlights the strongest note when several arrive together. Watch the enlarged hammer strike the tine, then release the key with and without the sustain pedal to see the damper move.
+Choose **X-ray** in Rhodes settings (⌘,) and play a note. [Watch the hammer strike a steel tine](art/screenshots/xray-action.webp) and see the tine vibrate in front of the magnetic pickup. The camera follows your playing and widens for chords. When several notes arrive together, the close-up follows the strongest strike.
 
-The illustration slows and magnifies the motion. Sound and key response stay in real time. Press **⌘K** or click **X-ray** again to return to your previous camera. Rhodium remembers the setting between launches.
+Hold the sustain pedal and lift your fingers. On the harp, **gold** marks held keys and **blue** marks notes ringing under the pedal. Release the pedal to see the felt dampers stop the tines.
+
+The close-up slows and magnifies the motion. Sound and key response stay in real time. Press **⌘K** or click **X-ray** again to return to your previous camera. Rhodium remembers the setting between launches.
+
+<p align="center">
+  <a href="art/screenshots/xray.png"><img src="art/screenshots/xray.png" width="80%" alt="Rhodes X-ray view with a labeled hammer, tine, pickup and damper above the open harp. Gold marks held keys and blue marks notes sustained by the pedal."></a>
+</p>
 
 ## Sound and touch
 

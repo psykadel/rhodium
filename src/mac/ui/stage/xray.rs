@@ -2,20 +2,22 @@
 //! All motion is display-side. Slow the escapement and bending down enough
 //! to see them without sampling (and aliasing) audio-rate displacements.
 use super::*;
-mod harp;
+mod mesh;
 use director::{ease, Axis};
-use harp::Mesh;
+pub(super) use mesh::Mesh;
 
 // The harp is evenly spaced behind the staggered naturals and sharps.
 fn lane(i: usize) -> f32 {
     (i as f32 - (KEYS - 1) as f32 * 0.5) * 0.01395
 }
 
-fn tip(i: usize) -> f32 {
+fn tine_end(i: usize) -> f32 {
     79. + 64. * (-(i as f32) / 36.).exp()
 }
 
 const MIDDLE_C: usize = (60 - LOW) as usize;
+// The final change of hammer grade in the voice model (fork::TIPS).
+const WRAPPED: usize = (85 - LOW) as usize;
 
 // Translate parallel to the image plane, retaining the orthonormal
 // camera axes used to cast mouse rays back onto the keyboard.
@@ -33,7 +35,9 @@ struct Action {
     age: f32,
     energy: f32,
     lift: f32,
+    key: f32,
     velocity: f32,
+    sustained: f32,
 }
 impl Action {
     fn step(&mut self, dt: f32, stamp: u32, key: f32, pedal: f32) -> bool {
@@ -43,34 +47,134 @@ impl Action {
             self.velocity = (stamp & 127) as f32 / 127.;
             self.age = 0.;
             self.energy = 0.4 + 0.6 * self.velocity;
+            self.sustained = 0.;
         }
         if stamp == 0 {
             self.energy = 0.;
             self.velocity = 0.;
+            self.sustained = 0.;
         }
         self.age = (self.age + dt).min(60.);
         // Let even a tap between display frames complete its throw.
         let escaping = self.velocity > 0. && self.age < 0.135;
+        let press = if escaping { 1. } else { key };
+        self.key += (press - self.key).clamp(-14. * dt, 30. * dt);
         let target = if escaping { 1. } else { key.max(pedal) };
         self.lift += (target - self.lift).clamp(-14. * dt, 30. * dt);
+        // Crossfade from brass to the pickup's blue as the player
+        // releases a key into the pedal. Keep that colour as it dies
+        // away. Only another attack should light it gold again.
+        if !escaping && self.energy > 0. {
+            let tail = pedal * (1. - key);
+            self.sustained += (tail - self.sustained).clamp(0., 6. * dt);
+        }
         self.energy *= (-dt * (0.67 + 18. * (1. - self.lift))).exp();
+        if self.energy < 0.0001 {
+            self.energy = 0.;
+        }
         strike
     }
 
+    fn strike_time(self) -> f32 {
+        0.095 - 0.04 * self.velocity
+    }
+    fn rate(i: usize) -> f32 {
+        3. + 4. * i as f32 / KEYS as f32
+    }
     fn hammer(self) -> f32 {
         if self.velocity == 0. {
             return 0.;
         }
-        let strike = 0.095 - 0.04 * self.velocity;
+        let strike = self.strike_time();
         let rise = ease(self.age / strike);
         let drop = ease((self.age - strike - 0.018) / 0.145);
         rise * (1. - drop)
     }
     fn bend(self, i: usize) -> f32 {
-        let elapsed = (self.age - (0.095 - 0.04 * self.velocity)).max(0.);
-        let rate = 3. + 4. * i as f32 / KEYS as f32;
-        6.5 * self.energy * (std::f32::consts::TAU * rate * elapsed).sin()
+        let elapsed = (self.age - self.strike_time()).max(0.);
+        // Let the vibration die against the returning felt. Even a quick
+        // release at the bottom of a swing mustn't pass through the pad.
+        let free = ease(self.lift * 2.);
+        6.5 * self.energy * free * (std::f32::consts::TAU * Self::rate(i) * elapsed).sin()
     }
+}
+
+// Both views use the same pivot, fork and leaf spring. Local dimensions
+// are in mm. The display exaggerates flex and slows the vibration down.
+#[derive(Clone, Copy, PartialEq)]
+struct Pose {
+    end: f32,
+    bend: f32,
+    rotation: (f32, f32),
+    pedestal: f32,
+    lift: f32,
+}
+impl Pose {
+    fn new(i: usize, a: Action) -> Self {
+        // The key propels the hammer for the first part of its throw.
+        // After striking it falls back onto the raised pedestal. The
+        // sustain pedal acts only on the damper, never on the key.
+        let free = a.hammer();
+        let raised = a.key * (0.42 + 0.22 * i as f32 / (KEYS - 1) as f32);
+        let (drive, throw) = if a.age < a.strike_time() {
+            (raised.min(free), free)
+        } else {
+            (raised, raised + (1. - raised) * free)
+        };
+        let (s, c) = (0.219 * drive).sin_cos();
+        Self {
+            end: tine_end(i),
+            bend: a.bend(i),
+            rotation: (0.219 * throw).sin_cos(),
+            pedestal: 20. * s + 4.75 * (1. - c),
+            lift: a.lift,
+        }
+    }
+
+    fn hammer(&self, [x, y, z]: Vertex) -> Vertex {
+        let (s, c) = self.rotation;
+        [
+            x,
+            -82. + c * (y + 82.) - s * (z - 25.),
+            25. + s * (y + 82.) + c * (z - 25.),
+        ]
+    }
+
+    fn key(&self, [x, y, z]: Vertex) -> Vertex {
+        let slope = self.pedestal / 154.;
+        [x, y - slope * (z - 11.), z + slope * (y + 216.)]
+    }
+
+    fn tine(&self, [x, y, z]: Vertex) -> Vertex {
+        // Fixed at the collet. Rotate the spring windings with the slope
+        // of the bending tine as its tip moves across the pickup pole.
+        let span = self.end + 18.;
+        let t = ((y + 18.) / span).clamp(0., 1.);
+        let displacement = self.bend * t * t * (1.5 - 0.5 * t);
+        let slope = self.bend * 1.5 * t * (2. - t) / span;
+        [x, y - slope * (z - 62.), z + displacement]
+    }
+
+    fn bar(&self, [x, y, z]: Vertex) -> Vertex {
+        // The much heavier half of the fork moves in opposition.
+        let t = ((y + 20.) / (self.end + 6.)).clamp(0., 1.);
+        [x, y, z - self.bend * 0.17 * t * t]
+    }
+
+    fn damper(&self, [x, y, z]: Vertex) -> Vertex {
+        let t = ((self.end + 16. - y) / 42.).clamp(0., 1.);
+        let flex = 0.65 * t + 0.35 * ease(t);
+        [x, y, z - 16. * flex * self.lift]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Projection {
+    view: Camera,
+    detail: Camera,
+    span: f32,
+    rows: usize,
+    pan: isize,
 }
 
 pub(super) struct Xray {
@@ -78,14 +182,33 @@ pub(super) struct Xray {
     lead: usize,
     focus: Axis,
     zoom: Axis,
+    stretch: Axis,
+    fit: f32,
+    pub span: f32,
+    pub rows: usize,
     quiet: f32,
     sustained: bool,
     pub harp: Mesh,
     pub detail: Mesh,
+    drawn: [(Pose, [u8; 2]); KEYS],
+    close: Option<(usize, Pose)>,
+    cached: Option<Projection>,
     pub lens: Camera,
-    anchors: [Vertex; 4],
+    anchors: [Vertex; 9],
     fallback: Option<Software>,
 }
+fn side_lens(end: f32, fit: f32) -> Camera {
+    // Keep the key and the pickup equally far from the centre. Across
+    // registers only the length of the fork and leaf assembly changes.
+    let (s, c) = 0.109f32.sin_cos();
+    let lens = Camera([1., 0., 0., 0., 0., s, c, 0., 0., -c, s, -4., 6.94 * fit]).turn(-1.30);
+    frame_at(
+        lens,
+        [0., 0.020 + (end - 20.) * 0.0005, 0.837],
+        0.435 - 0.1485 * fit,
+    )
+}
+
 impl Xray {
     pub fn new(hits: &[u32; KEYS], travel: &[f32; PARTS]) -> Self {
         // Start with any keys currently down. A stale serial on a released
@@ -94,20 +217,24 @@ impl Xray {
             stamp: if travel[i] == 0. { hits[i] } else { 0 },
             ..Action::default()
         });
-        // Side elevation of the same action, looking slightly down the coil.
-        let (s, c) = 0.14f32.sin_cos();
-        let lens = Camera([1., 0., 0., 0., 0., s, c, 0., 0., -c, s, -4., 7.05]).turn(-1.30);
         Self {
             actions,
             lead: MIDDLE_C,
             focus: Axis::default(),
             zoom: Axis::default(),
+            stretch: Axis::default(),
+            fit: 1.,
+            span: 1.,
+            rows: Y,
             quiet: 10.,
             sustained: false,
-            harp: Mesh::new(false),
-            detail: Mesh::new(true),
-            lens: frame_at(lens, [0., 0.075, 0.837], 0.296),
-            anchors: [[0.; 3]; 4],
+            harp: Mesh::harp(),
+            detail: Mesh::detail(),
+            drawn: std::array::from_fn(|i| (Pose::new(i, Action::default()), [0; 2])),
+            close: None,
+            cached: None,
+            lens: side_lens(tine_end(MIDDLE_C), 1.),
+            anchors: [[0.; 3]; 9],
             fallback: None,
         }
     }
@@ -124,34 +251,143 @@ impl Xray {
                 strongest = stamp & 127;
             }
         }
-        self.sustained = pedal > 0.5 && travel[self.lead] < 0.5;
         if strongest != 0 || travel[self.lead] > 0. || self.actions[self.lead].energy > 0.12 {
             self.quiet = 0.;
         } else {
             self.quiet += dt;
         }
-        let playing = self.quiet < 2.;
-        let target = if playing { lane(self.lead) * 0.82 } else { 0. };
-        self.focus.track(target, 5., 0.34, dt);
-        self.zoom.aim(if playing { 1. } else { 0. }, 3., dt);
+        // Once an accent has faded, return to the loudest held key.
+        // A short grace period leaves time to watch its damper settle.
+        if self.quiet > 0.55 {
+            if let Some((i, _)) = self
+                .actions
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| travel[*i] > 0. && a.stamp != 0)
+                .max_by(|(_, a), (_, b)| a.energy.total_cmp(&b.energy))
+            {
+                self.lead = i;
+                self.quiet = 0.;
+            }
+        }
+        self.sustained = pedal > 0.5 && travel[self.lead] < 0.5;
+        let (focus, zoom) = if self.quiet < 2. {
+            self.framing(travel)
+        } else {
+            (0., 0.)
+        };
+        self.stretch
+            .aim(tine_end(self.lead) - tine_end(MIDDLE_C), 35., dt);
+        self.focus.track(focus, 5., 0.32, dt);
+        self.zoom.aim(zoom, 4., dt);
+        // Stop the return pan within a fraction of a pixel. The spring's
+        // asymptotic tail would keep invalidating an otherwise still frame.
+        if self.quiet >= 2. && self.focus.value.abs() < 0.00003 && self.zoom.value < 0.00025 {
+            self.focus = Axis::default();
+            self.zoom = Axis::default();
+        }
+    }
+
+    fn framing(&self, travel: &[f32; PARTS]) -> (f32, f32) {
+        let lead = lane(self.lead);
+        let (mut low, mut high) = (lead, lead);
+        for (i, key) in self.actions.iter().enumerate() {
+            // Briefly retain a released hand so alternating intervals
+            // don't send the lens back and forth across the harp.
+            let recent = if key.velocity > 0. {
+                ease((0.85 - key.age) / 0.5)
+            } else {
+                0.
+            };
+            let weight = travel[i].max(recent).max(ease(key.energy * 1.6));
+            let x = lead + (lane(i) - lead) * weight;
+            low = low.min(x);
+            high = high.max(x);
+        }
+        // Favour the accent in a close chord. For a wide reach, centre
+        // both hands and ease out to the full width of the keyboard.
+        let wide = ease((high - low - 0.33) / 0.79);
+        let near = 0.415 * (lead / 0.40).tanh();
+        let focus = near + ((low + high) * 0.5 - near) * wide;
+        let zoom = (1. - wide) * (1. - 0.18 * ease(lead.abs() / 0.61));
+        (focus, zoom)
     }
 
     pub fn camera(&self, base: Camera) -> Camera {
-        let mut view = base.turn(-0.110);
+        let mut view = base.turn(-0.132 - 0.08 * self.focus.value);
         view.0[12] *= 1. + 0.20 * self.zoom.value;
         // Frame from the back of the harp, leaving clear space above the
         // whole rail at both ends of the keyboard and throughout a pan.
-        frame_at(view, [self.focus.value, 0.265, 0.866], 0.442)
+        frame_at(view, [self.focus.value, 0.265, 0.866], 0.449)
+    }
+
+    pub fn fit(&mut self, viewport: Rect) {
+        // Use spare width to reveal more keys at the same scale. Preserve
+        // the original camera space for labels and mouse-ray projection.
+        self.span = (1. + 2. * viewport.p.x / viewport.s.w).clamp(1., 1.75) as f32;
+        // Leave supersampling headroom above Retina resolution in small
+        // windows without reading back the entire 3200 × 2000 buffer.
+        self.rows = (4. * viewport.s.h).round().clamp(1., Y as f64) as usize;
+        // Keep the top of the action below the selector even at 784 × 280.
+        // Scale around its lower edge so the pitch readout stays in place.
+        let clearance = ((61. - viewport.p.y) / viewport.s.h) as f32;
+        self.fit = ((0.435 - clearance) / 0.254).clamp(0.8, 1.);
+    }
+
+    pub fn image_rect(&self, viewport: Rect) -> Rect {
+        if self.fallback.is_some() {
+            return viewport;
+        }
+        let extra = viewport.s.w * (self.span as f64 - 1.);
+        rect(
+            viewport.p.x - extra * 0.5,
+            viewport.p.y,
+            viewport.s.w + extra,
+            viewport.s.h,
+        )
     }
 
     pub fn build(&mut self) {
-        self.harp.clear();
-        self.harp.frame();
+        // Most of the harp is at rest. Only move a group when its
+        // geometry or illumination has actually changed.
         for (i, &action) in self.actions.iter().enumerate() {
-            self.harp.action(i, lane(i), action);
+            let pose = Pose::new(i, action);
+            let level = action.energy.sqrt() * 255.;
+            let blend = ease(action.sustained);
+            let light = [(level * (1. - blend)) as u8, (level * blend) as u8];
+            if self.drawn[i] != (pose, light) {
+                self.harp.key(i, &pose, light);
+                self.drawn[i] = (pose, light);
+                self.cached = None;
+            }
         }
-        self.detail.clear();
-        self.anchors = self.detail.action(self.lead, 0., self.actions[self.lead]);
+        let mut close = self.drawn[self.lead].0;
+        close.end = tine_end(MIDDLE_C) + self.stretch.value;
+        self.lens = side_lens(close.end, self.fit);
+        if self.close != Some((self.lead, close)) {
+            self.anchors = self.detail.action(self.lead, &close);
+            self.close = Some((self.lead, close));
+            self.invalidate();
+        }
+    }
+    fn pan(&self) -> isize {
+        (-self.focus.value * 0.08 * X as f32).round() as isize
+    }
+    pub fn invalidate(&mut self) {
+        self.cached = None;
+    }
+    // The selector and annotation layer can repaint without drawing the
+    // entire instrument or reading back another 25 MB from the GPU.
+    pub fn reuse(&mut self, view: Camera) -> bool {
+        self.build();
+        let frame = Projection {
+            view,
+            detail: self.lens,
+            span: self.span,
+            rows: self.rows,
+            pan: self.pan(),
+        };
+        self.cached.replace(frame) == Some(frame)
     }
 
     pub unsafe fn annotate(&self, g: Id, bounds: Rect, view: Camera) {
@@ -164,27 +400,54 @@ impl Xray {
         };
         let note = self.lead as u8 + LOW;
         let action = self.actions[self.lead];
-        let mut pin = view.screen([lane(self.lead), 0.001 * (tip(self.lead) + 60.), 0.852]);
+        let mut pin = view.screen([lane(self.lead), 0.001 * (tine_end(self.lead) + 60.), 0.852]);
         if let Some(soft) = &self.fallback {
             pin[0] += soft.dx as f32;
             pin[1] += SHIFT as f32;
         }
-        let pin = map(pin);
-        paint::cutaway(
-            g,
-            viewport,
-            self.anchors.map(|p| map(self.lens.screen(p))),
-            pin,
+        let [hammer, tine, pickup, felt, bar, contact, tip, pole, key] =
+            self.anchors.map(|p| map(self.lens.screen(p)));
+        let elapsed = action.age - action.strike_time();
+        let strike = ease((elapsed + 0.018) / 0.022) * (1. - ease(elapsed / 0.12));
+        let ring = ease(elapsed / 0.035) * ease(action.lift * 2.);
+        // Control points of the same cubic cantilever used by Pose::tine,
+        // sampled just behind the current strike, even on a slow display.
+        let span = tine_end(MIDDLE_C) + self.stretch.value + 18.;
+        let traces = std::array::from_fn(|frame| {
+            let mut prior = action;
+            prior.age -= (frame + 1) as f32 / (12. * Action::rate(self.lead));
+            let bend = prior.bend(self.lead);
+            std::array::from_fn(|i| {
+                let z = 62. + [0., 0., 0.5, 1.][i] * bend;
+                let p = [0., -18. + span * i as f32 / 3., z];
+                map(self.lens.screen(mesh::world(p)))
+            })
+        });
+        paint::Cutaway {
+            key,
+            hammer,
+            tine,
+            pickup,
+            felt,
+            bar,
+            contact,
+            tip,
+            pole,
+            traces,
+            pin: map(pin),
             note,
-            if self.sustained {
-                "The pedal holds it clear."
-            } else if action.lift > 0.5 {
-                "Felt drops away to let it ring."
-            } else {
-                "Felt stops the vibration."
-            },
-            action.energy,
-        );
+            wrapped: self.lead >= WRAPPED,
+            sustained: self.sustained,
+            open: action.lift > 0.5,
+            lights: std::array::from_fn(|i| {
+                let level = self.drawn.iter().map(|(_, light)| light[i]).max().unwrap();
+                level as f64 / 255.
+            }),
+            energy: action.energy as f64,
+            strike: (strike * action.energy) as f64,
+            ring: (ring * action.energy) as f64,
+        }
+        .draw(g, viewport, self.image_rect(viewport));
     }
 }
 
@@ -197,6 +460,8 @@ struct Software {
     dx: isize,
     image: Vec<u32>,
     depth: Vec<f32>,
+    projected: Vec<Vertex>,
+    fixed: Vec<mesh::Fragment>,
 }
 impl Xray {
     pub fn gpu_ready(&mut self) {
@@ -209,9 +474,13 @@ impl Xray {
         }
     }
 
-    pub fn software(&mut self, view: Camera, pixels: &[u32]) -> &mut [u32] {
+    pub fn software(&mut self, view: Camera, pixels: &[u32], reuse: bool) -> &mut [u32] {
+        let dx = self.pan();
         let soft = self.fallback.get_or_insert_with(Software::default);
-        soft.dx = (-self.focus.value * 0.08 * X as f32).round() as isize;
+        if reuse {
+            return &mut soft.image;
+        }
+        soft.dx = dx;
         soft.image.resize(X * Y, 0);
         soft.image.fill(0);
         let width = X - soft.dx.unsigned_abs();
@@ -222,31 +491,9 @@ impl Xray {
         }
         soft.depth.resize(X * Y, 0.);
         soft.depth.fill(0.);
-        for (mesh, cam, dx, dy) in [
-            (&self.harp, view, soft.dx as f32, SHIFT as f32),
-            (&self.detail, self.lens, 0., 0.),
-        ] {
-            for quad in mesh.points.as_chunks::<4>().0 {
-                let coords = quad.map(|p| {
-                    let [x, y, z] = cam.screen(p.pos);
-                    [x + dx, y + dy, z]
-                });
-                let colors = quad.map(|p| u32::from_be_bytes(p.color).rotate_right(8));
-                // raster culls back faces, but both sides of the sheet metal
-                // are visible. Each quad has two colours, one per edge.
-                raster(
-                    &coords,
-                    &[[0, 1, 2], [2, 3, 0], [1, 0, 2], [3, 2, 0]],
-                    |j, z, tri, w| {
-                        if z > soft.depth[j] {
-                            soft.depth[j] = z;
-                            let t = if tri[0] < 2 { w[2] / z } else { 1. - w[2] / z };
-                            soft.image[j] = blend(colors[0], colors[2], t);
-                        }
-                    },
-                );
-            }
-        }
+        self.harp
+            .software(soft, view, [soft.dx as f32, SHIFT as f32]);
+        self.detail.software(soft, self.lens, [0.; 2]);
         &mut soft.image
     }
 }
@@ -267,7 +514,12 @@ mod tests {
             }
             assert!(peak > 0.94 && action.hammer() == 0.);
             assert!(action.energy > 0.25 && action.lift == 1.);
+            assert_eq!(action.sustained, 1.);
+            assert_eq!(Pose::new(MIDDLE_C, action).pedestal, 0.);
+            action.step(dt, 225, 0., 0.);
+            assert_eq!(action.sustained, 1.);
             assert!(action.step(dt, 353, 1., 0.));
+            assert_eq!(action.sustained, 0.);
             assert!(action.hammer() > 0.);
             for _ in 0..fps as usize {
                 action.step(dt, 353, 0., 0.);
@@ -303,7 +555,71 @@ mod tests {
         for _ in 0..360 {
             xray.step(1. / 60., &hits, &travel);
         }
-        assert!(xray.focus.value.abs() < 0.001 && xray.zoom.value < 0.001);
+        assert_eq!((xray.focus.value, xray.zoom.value), (0., 0.));
+        let base = xray.lens;
+        assert!(!xray.reuse(xray.camera(base)));
+        xray.step(1. / 60., &hits, &travel);
+        assert!(xray.reuse(xray.camera(base)));
+    }
+
+    #[test]
+    fn stationary_frames_are_reused_until_the_action_or_either_view_changes() {
+        let mut hits = [0; KEYS];
+        let mut travel = [0.; PARTS];
+        let mut x = Xray::new(&hits, &travel);
+        let view = x.lens;
+        assert!(!x.reuse(view));
+        assert!(x.reuse(view));
+        x.fit(Stage::viewport(rect(0., 0., 784., 280.)));
+        assert!(!x.reuse(view));
+        let turned = view.turn(0.1);
+        assert!(!x.reuse(turned));
+        assert!(x.reuse(turned));
+        hits[0] = 199;
+        hits[WRAPPED] = 244;
+        travel[0] = 1.;
+        x.step(1. / 60., &hits, &travel);
+        assert!(!x.reuse(turned));
+        assert_eq!(x.lead, WRAPPED);
+        let treble = x.detail.draw.clone();
+        // Give the accent time to die. The camera must come back to
+        // the held bass key and its plate without the long tone bar.
+        for _ in 0..90 {
+            x.step(1. / 60., &hits, &travel);
+        }
+        assert!(!x.reuse(turned));
+        assert_eq!(x.lead, 0);
+        assert!(x.detail.draw.start < treble.start && x.detail.draw.end < treble.end);
+        assert!(x.reuse(turned));
+        x.invalidate();
+        assert!(!x.reuse(turned));
+    }
+
+    #[test]
+    fn hammer_reaches_the_tine_and_returning_felt_stops_it_from_below() {
+        for i in 0..KEYS {
+            let mut a = Action::default();
+            for frame in 0..600 {
+                a.step(0.001, 255, if frame < 236 { 1. } else { 0. }, 0.);
+                let p = Pose::new(i, a);
+                // Crown just inside the bevel. The rubber compresses
+                // fractionally at full throw and then rebounds.
+                let [_, y, z] = p.hammer([0., 9.25, 41.3]);
+                let clearance = p.tine([0., y, 60.66])[2] - z;
+                assert!(clearance >= -0.15);
+                if frame == 55 {
+                    assert!(clearance < 0.1);
+                }
+                let heel = p.hammer([0., -62., 20.25]);
+                let felt = p.key([0., -62., 20.15]);
+                assert!(heel[2] >= felt[2]);
+                if frame == 235 {
+                    assert!(p.pedestal > 1.5 && heel[2] - felt[2] < 0.2);
+                }
+                let pad = [0., p.end - 31., 60.65];
+                assert!(p.damper(pad)[2] <= p.tine([0., pad[1], 60.66])[2]);
+            }
+        }
     }
 
     #[test]
@@ -311,6 +627,14 @@ mod tests {
         let mut stage = Stage::geometry(1, false);
         let mut xray = Xray::new(&stage.hit, &stage.travel);
         let bounds = rect(0., 0., W, H);
+        let keytop = |i: usize| {
+            let x = stage.parts[i].centre;
+            if black(i as u8 + LOW) {
+                [x, -0.173, 0.7416]
+            } else {
+                [x, -0.233, 0.729]
+            }
+        };
         for i in 0..KEYS {
             stage.travel.fill(0.);
             stage.travel[i] = 1.;
@@ -327,17 +651,56 @@ mod tests {
                 }
             }
             stage.view = xray.camera(stage.cam);
-            let key = &stage.parts[i];
-            let (y, z) = if matches!((i as u8 + LOW) % 12, 1 | 3 | 6 | 8 | 10) {
-                (-0.173, 0.742)
-            } else {
-                (-0.233, 0.729)
-            };
-            let [x, y, _] = stage.view.screen([key.centre, y, z]);
+            let [x, y, _] = stage.view.screen(keytop(i));
             assert!((0.27..0.73).contains(&(x / X as f32)));
             assert!((0.60..0.98).contains(&(y / Y as f32)));
             let hit = pt(x as f64 * W / X as f64, y as f64 * H / Y as f64);
             assert_eq!(stage.pick(hit, bounds), Some(i));
+
+            // For every possible accent, hold a second key anywhere on
+            // the board. Check both hands at the settled framing.
+            for j in 0..KEYS {
+                let mut chord = stage.travel;
+                chord[j] = 1.;
+                (xray.focus.value, xray.zoom.value) = xray.framing(&chord);
+                let lens = xray.camera(stage.cam);
+                for k in [i, j] {
+                    let [u, v, _] = lens.screen([stage.parts[k].centre, -0.233, 0.729]);
+                    assert!((0.06..0.94).contains(&(u / X as f32)));
+                    assert!((0.60..0.98).contains(&(v / Y as f32)));
+                }
+            }
+        }
+
+        // A short window exposes keys outside the original 16:10 image.
+        // Mouse rays there must still reach both ends of the keybed.
+        let small = rect(0., 0., 784., 280.);
+        let viewport = Stage::viewport(small);
+        xray.fit(viewport);
+        stage.xray = Some(Box::new(xray));
+        for focus in [0.375, -0.375] {
+            let cutaway = stage.xray.as_mut().unwrap();
+            cutaway.focus.value = focus;
+            cutaway.zoom.value = 0.82;
+            stage.view = cutaway.camera(stage.cam);
+            let mut outside = 0;
+            for i in 0..KEYS {
+                // Probe either side of centre, still well within the
+                // narrowest (10.7 mm) top. This catches off-axis parallax.
+                let [centre, y, z] = keytop(i);
+                for dx in [-0.002, 0., 0.002] {
+                    let [u, v, _] = stage.view.screen([centre + dx, y, z]);
+                    let p = pt(
+                        viewport.p.x + u as f64 * viewport.s.w / X as f64,
+                        viewport.p.y + v as f64 * viewport.s.h / Y as f64,
+                    );
+                    assert_eq!(stage.pick(p, small), Some(i));
+                    if !(0.0..X as f32).contains(&u) {
+                        outside += 1;
+                    }
+                }
+            }
+            assert!(outside > 0);
         }
     }
 }

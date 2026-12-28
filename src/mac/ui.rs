@@ -192,6 +192,10 @@ const FEEL_SWITCH_X: f64 = 96.;
 const TOUCH_CENTRE: f64 = 121.;
 const TOUCH_STEP: f64 = 22.;
 
+fn over_xray(p: Point) -> bool {
+    (p.x - XRAY_X).abs() <= 43. && (p.y - XRAY_Y).abs() <= 18.
+}
+
 #[derive(Clone, Copy)]
 enum Drag {
     Hardware(usize, f64, u32),
@@ -572,7 +576,8 @@ impl State {
     }
     fn panel_press(&mut self, p: Point, bounds: Rect) {
         let layout = PanelLayout::new(bounds, self.page);
-        let Point { x, y } = layout.local(p);
+        let p = layout.local(p);
+        let Point { x, y } = p;
         self.drag = None;
         if x.abs() > 256.
             || y < layout.top
@@ -616,7 +621,7 @@ impl State {
                 }
             }
         } else if self.page == Page::Rhodes {
-            if (x - XRAY_X).abs() <= 43. && (y - XRAY_Y).abs() <= 18. {
+            if over_xray(p) {
                 self.panel.toggle_xray();
                 self.settings = false;
             } else if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
@@ -705,7 +710,6 @@ fn knob(i: usize) -> &'static AtomicU32 {
         &BASS
     }
 }
-#[cfg(test)]
 fn black(k: u8) -> bool {
     matches!(k % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -744,6 +748,13 @@ extern "C" fn mouse(v: Id, action: Id, e: Id) {
             s.reveal();
             s.cursor = p;
             if action == sel!("mouseMoved:") {
+                if s.settings
+                    && s.page == Page::Rhodes
+                    && !s.panel.xray()
+                    && over_xray(PanelLayout::new(b, s.page).local(p))
+                {
+                    stage::prepare_xray();
+                }
                 return;
             }
             if action == sel!("mouseUp:") {
