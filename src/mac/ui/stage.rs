@@ -6,6 +6,7 @@ mod director;
 mod ebony;
 mod lid;
 mod orbit;
+mod xray;
 pub(super) use director::Rig;
 const X: usize = 3200;
 const Y: usize = 2000;
@@ -351,6 +352,7 @@ pub(super) struct Stage {
     pub camera: usize,
     renderer: Option<orbit::Orbit>,
     view: Camera,
+    xray: Option<Box<xray::Xray>>,
     grand: bool,
     count: usize,
     cam: Camera,
@@ -492,6 +494,7 @@ impl Stage {
             grand,
             count: keys,
             view: cam,
+            xray: None,
             cam,
             parts,
             edges: Vec::new(),
@@ -554,6 +557,9 @@ impl Stage {
             self.latch[i] = (self.latch[i] - dt).max(0.);
         }
         self.accessories(dt);
+        if let Some(xray) = &mut self.xray {
+            xray.step(dt, &self.hit, &self.travel);
+        }
         self.needs_pose |= old != self.travel;
         self.needs_pose
     }
@@ -730,6 +736,10 @@ impl Stage {
         if !(0.0..X as f32).contains(&x) || !(0.0..Y as f32).contains(&y) {
             return None;
         }
+        let (x, y) = match &self.xray {
+            Some(xray) => xray.unproject(x, y),
+            None => (x, y),
+        };
         let cam = self.view;
         if !self.grand {
             for i in [LEVEL, BOOST] {
@@ -756,6 +766,9 @@ impl Stage {
         if self.needs_pose {
             self.compose();
         }
+        if let Some(xray) = &mut self.xray {
+            xray.build();
+        }
         if let Some(render) = &mut self.renderer {
             if render.render(
                 &self.cam,
@@ -763,10 +776,17 @@ impl Stage {
                 &self.parts,
                 &self.pixels,
                 &self.travel,
+                self.xray.as_deref(),
             ) {
+                if let Some(xray) = &mut self.xray {
+                    xray.gpu_ready();
+                }
                 return &mut render.image;
             }
             self.view = self.cam;
+        }
+        if let Some(xray) = &mut self.xray {
+            return xray.software(self.cam, &self.pixels);
         }
         &mut self.pixels
     }
@@ -787,6 +807,9 @@ impl Stage {
         CGImageRelease(image);
         CGContextRelease(context);
         CGContextRestoreGState(g);
+        if let Some(xray) = &self.xray {
+            xray.annotate(g, bounds, self.view);
+        }
     }
 }
 

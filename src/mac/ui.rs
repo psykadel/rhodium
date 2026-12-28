@@ -185,6 +185,8 @@ const ROOMS: [(f64, Room, &str); 3] = [
     (ROOM_X, Room::Recital, "Recital"),
     (ROOM_X + ROOM_WIDTH, Room::ConcertHall, "Concert Hall"),
 ];
+const XRAY_X: f64 = 148.;
+const XRAY_Y: f64 = -144.;
 const FEEL_Y: f64 = 199.;
 const FEEL_SWITCH_X: f64 = 96.;
 const TOUCH_CENTRE: f64 = 121.;
@@ -413,6 +415,7 @@ impl State {
     fn animate(&mut self, presentation: Option<f64>) -> bool {
         if !self.sleeping && self.page != Page::Library {
             if let Some(stage) = &mut self.stage {
+                stage.set_xray(self.page == Page::Rhodes && self.panel.xray());
                 stage.advance(presentation);
                 return true;
             }
@@ -512,7 +515,9 @@ impl State {
             return;
         }
         self.release_input();
-        if let Some(stage) = &mut self.stage {
+        if self.page == Page::Rhodes && self.panel.xray() {
+            self.panel.toggle_xray();
+        } else if let Some(stage) = &mut self.stage {
             stage.toggle();
         }
     }
@@ -611,7 +616,10 @@ impl State {
                 }
             }
         } else if self.page == Page::Rhodes {
-            if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
+            if (x - XRAY_X).abs() <= 43. && (y - XRAY_Y).abs() <= 18. {
+                self.panel.toggle_xray();
+                self.settings = false;
+            } else if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
                 self.panel.toggle_feel();
             } else if (y + 144.).abs() <= 19. && x.abs() <= 91. {
                 self.panel
@@ -1089,6 +1097,7 @@ pub fn run() {
                 | "--grand-settings"
                 | "--grand-playing"
                 | "--tracking"
+                | "--xray"
                 | "--local"
                 | "--left"
                 | "--right"
@@ -1339,6 +1348,12 @@ mod tests {
             assert_eq!(s.panel.touch(false), 3);
             s.overlay_click(at(FEEL_SWITCH_X, FEEL_Y), b);
             assert!(s.panel.replicating());
+            for expected in [true, false] {
+                s.overlay_click(at(XRAY_X, XRAY_Y), b);
+                assert_eq!(s.panel.xray(), expected);
+                assert!(!s.settings && s.drag.is_none());
+                s.settings = true;
+            }
             s.overlay_click(at(221., -144.), b);
             assert!(!s.settings);
             s.settings = true;

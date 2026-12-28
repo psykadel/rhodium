@@ -3,18 +3,18 @@
 use super::*;
 
 #[derive(Default)]
-struct Axis {
-    value: f32,
+pub(super) struct Axis {
+    pub(super) value: f32,
     speed: f32,
 }
 impl Axis {
-    fn track(&mut self, goal: f32, omega: f32, distance: f32, dt: f32) {
+    pub(super) fn track(&mut self, goal: f32, omega: f32, distance: f32, dt: f32) {
         let offset = distance * ((goal - self.value) / distance).tanh();
         self.aim(self.value + offset, omega, dt);
     }
 
     // Exact critically damped spring for a target held over this interval.
-    fn aim(&mut self, target: f32, omega: f32, dt: f32) {
+    pub(super) fn aim(&mut self, target: f32, omega: f32, dt: f32) {
         let error = self.value - target;
         let v = self.speed + omega * error;
         let falloff = (-omega * dt).exp();
@@ -155,7 +155,7 @@ impl Director {
         cam
     }
 }
-fn ease(x: f32) -> f32 {
+pub(super) fn ease(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
 }
@@ -185,6 +185,25 @@ impl Rig {
     }
     pub fn grand(&self) -> bool {
         self.wide.grand
+    }
+    pub fn set_xray(&mut self, enabled: bool) {
+        if enabled && !self.grand() {
+            if self.close.xray.is_none() {
+                self.close.xray = Some(Box::new(xray::Xray::new(
+                    &self.close.hit,
+                    &self.close.travel,
+                )));
+            }
+        } else {
+            self.close.xray = None;
+        }
+    }
+    fn mix(&self) -> f32 {
+        if self.close.xray.is_some() {
+            1.
+        } else {
+            self.director.mix()
+        }
     }
     pub fn toggle(&mut self) {
         self.director.pinned = !self.director.pinned;
@@ -216,12 +235,15 @@ impl Rig {
     fn frame(&mut self) {
         for stage in [&mut self.wide, &mut self.close] {
             if stage.renderer.is_some() {
-                stage.view = self.director.frame(stage);
+                stage.view = match &stage.xray {
+                    Some(xray) => xray.camera(stage.cam),
+                    None => self.director.frame(stage),
+                };
             }
         }
     }
     pub fn pick(&self, p: Point, bounds: Rect) -> Option<usize> {
-        let stage = if self.director.mix() >= 0.5 {
+        let stage = if self.mix() >= 0.5 {
             &self.close
         } else {
             &self.wide
@@ -229,7 +251,7 @@ impl Rig {
         stage.pick(p, bounds)
     }
     pub unsafe fn draw(&mut self, g: Id, bounds: Rect) {
-        let mix = self.director.mix();
+        let mix = self.mix();
         if mix < 1. {
             self.wide.draw(g, bounds, 1.);
         }
@@ -238,6 +260,21 @@ impl Rig {
         }
     }
     pub fn preview(&mut self, arg: &str) {
+        if arg == "--xray" {
+            self.set_xray(true);
+            let stage = &mut self.close;
+            for (note, velocity) in [(48, 75), (60, 115), (64, 80), (67, 82)] {
+                let i = note - LOW as usize;
+                stage.travel[i] = 1.;
+                stage.hit[i] = 128 + velocity;
+            }
+            stage
+                .xray
+                .as_mut()
+                .unwrap()
+                .step(0.105, &stage.hit, &stage.travel);
+            stage.compose();
+        }
         self.director.pinned = arg.starts_with("--keys");
         if self.director.pinned {
             self.director.lens.value = 1.;
@@ -288,7 +325,7 @@ impl Rig {
     }
     #[cfg(test)]
     pub(super) fn pixels(&mut self) -> &[u32] {
-        let mix = self.director.mix();
+        let mix = self.mix();
         if mix == 1. {
             return self.close.frame();
         }

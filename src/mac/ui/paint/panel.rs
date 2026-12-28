@@ -27,7 +27,7 @@ extern "C" {
     fn CGImageRelease(i: Id);
 }
 
-unsafe fn line(g: Id, from: Point, to: Point, width: f64, color: u32) {
+pub(super) unsafe fn line(g: Id, from: Point, to: Point, width: f64, color: u32) {
     let [r, j, b] = rgb(color);
     CGContextSetRGBStrokeColor(g, r, j, b, 1.);
     CGContextSetLineWidth(g, width);
@@ -274,6 +274,29 @@ pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
     );
     if s.page == Page::Rhodes {
         text(g, -178., -144., "Rhodes", 21., WARM, LOGO);
+        let on = s.panel.xray();
+        let (x, y) = (XRAY_X, XRAY_Y);
+        round(
+            g,
+            rect(x - 42., y - 16., 84., 32.),
+            16.,
+            if on { GOLD } else { 0x414142 },
+        );
+        if !on {
+            round(g, rect(x - 41., y - 15., 82., 30.), 15., 0x252526);
+        }
+        let ink = if on { 0x201e1b } else { WARM };
+        text(g, x + 10., y, "X-ray", 13., ink, UI);
+        // Four corners and a scan line.
+        let cx = x - 19.;
+        for dx in [-1., 1.] {
+            for dy in [-1., 1.] {
+                let corner = pt(cx + dx * 6., y + dy * 6.);
+                line(g, corner, pt(cx + dx * 3., corner.y), 1.3, ink);
+                line(g, corner, pt(corner.x, y + dy * 3.), 1.3, ink);
+            }
+        }
+        line(g, pt(cx - 7., y), pt(cx + 7., y), 1.3, ink);
         let levels = s.panel.controls.levels();
         round(g, rect(-91., -162., 182., 36.), 18., 0x0b0b0b);
         for (x, name, preset) in [(-44., "Lush", Preset::Lush), (44., "Dry", Preset::Dry)] {

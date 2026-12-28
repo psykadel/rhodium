@@ -18,6 +18,12 @@ extern "C" {
     fn CGLReleaseContext(ctx: Id);
     fn glEnable(e: u32);
     fn glClear(bits: u32);
+    fn glDisable(cap: u32);
+    fn glPushClientAttrib(bits: u32);
+    fn glPopClientAttrib();
+    fn glInterleavedArrays(format: u32, stride: i32, p: *const c_void);
+    fn glDrawArrays(mode: u32, first: i32, count: i32);
+    fn glColor4f(r: f32, g: f32, b: f32, a: f32);
     fn glGetError() -> u32;
     fn glGenFramebuffersEXT(n: i32, p: *mut u32);
     fn glBindFramebufferEXT(t: u32, i: u32);
@@ -203,6 +209,7 @@ pub(super) struct Orbit {
     grand: bool,
     ctx: Context,
     count: i32,
+    open_count: i32,
     vertices: Vec<GpuVertex>,
     sides: Vec<Side>,
     background: Option<lid::Patch>,
@@ -302,6 +309,7 @@ impl Orbit {
             let mut r = Reader(&(if grand { C5 } else { SCENE })[4 + 2 * 13 * 4..]);
             let mut points = Vec::new();
             let mut faces = Vec::new();
+            let mut cover = Vec::new();
             // Side faces use separate texture coordinates at shared
             // vertices. Keep their duplicates at the end of the dynamic
             // vertex block so static geometry stays resident.
@@ -313,8 +321,14 @@ impl Orbit {
                 }
                 let p = Part::read(&mut r, cam);
                 let base = points.len() as u32;
+                // The hood and its raised script are the only Rhodes
+                // meshes above the 800 mm name rail. Keep those indices
+                // together so taking the lid off needs no second scene.
+                let hood = !grand && p.xyz.iter().any(|v| v[2] > 0.800);
                 for tri in p.faces {
-                    if let Some(neighbour) = Side::adjacent(stage, i, tri) {
+                    if hood {
+                        cover.extend(tri.map(|k| k as u32 + base));
+                    } else if let Some(neighbour) = Side::adjacent(stage, i, tri) {
                         let row = if stage.parts[i].ebony.is_some() {
                             1.5
                         } else {
@@ -369,6 +383,8 @@ impl Orbit {
                     points.extend(p.xyz.iter().zip(&p.uv).map(|(&xyz, &uv)| vertex(xyz, uv)));
                 }
             }
+            let open_count = faces.len() as i32;
+            faces.append(&mut cover);
             let mut buf = [0; 2];
             glGenBuffers(2, buf.as_mut_ptr());
             glBindBuffer(ARRAY, buf[0]);
@@ -394,6 +410,7 @@ impl Orbit {
                 grand,
                 ctx,
                 count: faces.len() as i32,
+                open_count,
                 vertices: Vec::new(),
                 sides,
                 background: lid.map(|maps| maps.background),
@@ -424,6 +441,7 @@ impl Orbit {
         parts: &[Part],
         pixels: &[u32],
         travel: &[f32; PARTS],
+        xray: Option<&xray::Xray>,
     ) -> bool {
         unsafe {
             let Some(_prev) = self.ctx.enter() else {
@@ -497,7 +515,26 @@ impl Orbit {
             }
             glClear(0x4100);
             glLoadMatrixf(view.matrix().as_ptr());
-            glDrawElements(4, self.count, 0x1405, null());
+            let count = if xray.is_some() {
+                self.open_count
+            } else {
+                self.count
+            };
+            glDrawElements(4, count, 0x1405, null());
+            if let Some(xray) = xray {
+                // Preserve the textured stage's vertex pointers and VBO.
+                glPushClientAttrib(2); // GL_CLIENT_VERTEX_ARRAY_BIT
+                glDisable(TEX);
+                glBindBuffer(ARRAY, 0);
+                for (mesh, lens) in [(&xray.harp, view), (&xray.detail, &xray.lens)] {
+                    glLoadMatrixf(lens.matrix().as_ptr());
+                    glInterleavedArrays(0x2a23, 0, mesh.points.as_ptr().cast()); // C4UB_V3F
+                    glDrawArrays(7, 0, mesh.points.len() as i32); // QUADS
+                }
+                glPopClientAttrib();
+                glColor4f(1., 1., 1., 1.);
+                glEnable(TEX);
+            }
             glReadPixels(0, 0, X as i32, Y as i32, BGRA, REV, self.image.as_mut_ptr());
             glGetError() == 0
         }

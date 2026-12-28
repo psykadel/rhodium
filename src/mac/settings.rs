@@ -75,6 +75,7 @@ pub struct Settings {
     pub warning: Option<&'static str>,
     root: Option<PathBuf>,
     curves: BTreeMap<i32, [i8; 2]>,
+    xray: bool,
     replicate: bool,
     learned: BTreeMap<i32, feel::Range>,
     window: [u32; 128],
@@ -92,6 +93,7 @@ impl Default for Settings {
             warning: None,
             root: None,
             curves: BTreeMap::new(),
+            xray: false,
             replicate: true,
             learned: BTreeMap::new(),
             window: [0; 128],
@@ -133,6 +135,7 @@ impl Settings {
                         }
                     }
                 }
+                ["xray", flag @ ("on" | "off")] => s.xray = *flag == "on",
                 ["replicate", flag @ ("on" | "off")] => s.replicate = *flag == "on",
                 ["feel", id, a, b] => {
                     if let (Ok(key), Ok(mid), Ok(high)) = (id.parse(), a.parse(), b.parse()) {
@@ -197,6 +200,14 @@ impl Settings {
             .get(&id)
             .copied()
             .unwrap_or_else(|| feel::Range::initial(default))
+    }
+    pub fn xray(&self) -> bool {
+        self.xray
+    }
+    pub fn toggle_xray(&mut self) {
+        self.xray = !self.xray;
+        self.dirty = true;
+        self.checkpoint();
     }
     pub fn replicating(&self) -> bool {
         self.replicate
@@ -281,6 +292,7 @@ impl Settings {
                 if self.replicate { "on" } else { "off" }
             )
             .unwrap();
+            writeln!(&mut prefs, "xray {}", if self.xray { "on" } else { "off" }).unwrap();
             for (id, range) in &self.learned {
                 writeln!(&mut prefs, "feel {id} {} {}", range.0, range.1).unwrap();
             }
@@ -486,6 +498,8 @@ mod tests {
     fn profiles_and_sound_survive_restart() {
         let root = scratch("prefs");
         let mut s = Settings::load(root.clone());
+        assert!(!s.xray());
+        s.toggle_xray();
         assert_eq!(s.controls.levels(), LUSH);
         assert_eq!(s.preset, Preset::Lush);
         s.connect(Some((-11, 3)));
@@ -500,6 +514,7 @@ mod tests {
         s.set_touch(false, -4);
         s.checkpoint();
         let mut loaded = Settings::load(root.clone());
+        assert!(loaded.xray());
         loaded.connect(Some((-11, 3)));
         assert_eq!([loaded.touch(false), loaded.touch(true)], [1, -2]);
         assert_eq!(loaded.controls.levels(), [0, 0, 808, 0]);
