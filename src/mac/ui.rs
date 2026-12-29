@@ -45,19 +45,23 @@ enum Page {
     Rhodes,
     Library,
     Grand,
+    Organ,
     Local,
 }
 impl Page {
     fn playable(self) -> bool {
-        matches!(self, Self::Rhodes | Self::Grand)
+        matches!(self, Self::Rhodes | Self::Grand | Self::Organ)
     }
 }
 // Selector positions in points relative to the window's horizontal centre.
-const BUTTONS: [(f64, f64, &str, Page); 3] = [
-    (-123., 92., "Rhodes", Page::Rhodes),
-    (-17., 120., "Grand Piano", Page::Grand),
-    (83., 80., "Local", Page::Local),
+const BUTTONS: [(f64, f64, &str, Page); 4] = [
+    (-163., 92., "Rhodes", Page::Rhodes),
+    (-57., 120., "Grand Piano", Page::Grand),
+    (43., 80., "Other", Page::Organ),
+    (123., 80., "Local", Page::Local),
 ];
+const SELECTOR_EDGE: f64 = 214.;
+const SETTINGS_X: f64 = 167.;
 #[link(name = "objc")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
@@ -113,6 +117,7 @@ macro_rules! msg {
 }
 macro_rules! send {($($t:tt)*)=>{msg!((),$($t)*)}}
 macro_rules! obj {($($t:tt)*)=>{msg!(Id,$($t)*)}}
+mod organ;
 mod paint;
 mod stage;
 use stage::Rig;
@@ -198,6 +203,10 @@ fn over_xray(p: Point) -> bool {
 
 #[derive(Clone, Copy)]
 enum Drag {
+    Organ(usize, Rect),
+    Console(usize, f64, u8),
+    Orbit(Point),
+    Start,
     Hardware(usize, f64, u32),
     Studio(usize, f64, u16),
     Ambience(f64, u16),
@@ -257,7 +266,9 @@ struct State {
     settings: bool,
     panel: Settings,
     drag: Option<Drag>,
-    key: Option<u8>,
+    key: Option<(u8, u8)>,
+    console_rig: Option<stage::ConsoleRig>,
+    typed_channel: [u8; 13],
     typed: [bool; 13],
     last: Instant,
     beat: u64,
@@ -290,6 +301,8 @@ impl State {
             panel: Settings::default(),
             drag: None,
             key: None,
+            console_rig: None,
+            typed_channel: [0; 13],
             typed: [false; 13],
             last: Instant::now() - Duration::from_secs(5),
             beat: 0,
@@ -300,6 +313,11 @@ impl State {
         self.key = None;
         self.typed.fill(false);
         self.session = None;
+        self.stop_drag();
+        self.panel.controls.console.publish(rhodium::organ::Motion {
+            last: (0, 60),
+            ..Default::default()
+        });
         self.panel.checkpoint();
         self.panel.connect(None);
         self.beat = 0;
@@ -418,6 +436,19 @@ impl State {
     }
     fn animate(&mut self, presentation: Option<f64>) -> bool {
         if !self.sleeping && self.page != Page::Library {
+            if self.page == Page::Organ {
+                let console = &self.panel.controls.console;
+                if let Some(rig) = &mut self.console_rig {
+                    rig.advance(
+                        presentation,
+                        console.panel(),
+                        console.motion(),
+                        self.panel.organ_xray,
+                        self.key.is_some() || self.drag.is_some() || self.settings,
+                    );
+                }
+                return true;
+            }
             if let Some(stage) = &mut self.stage {
                 stage.set_xray(self.page == Page::Rhodes && self.panel.xray());
                 stage.advance(presentation);
@@ -429,14 +460,21 @@ impl State {
     fn reveal(&mut self) {
         self.last_input = Instant::now();
     }
+    fn stop_drag(&mut self) {
+        if matches!(self.drag, Some(Drag::Start)) {
+            self.panel.controls.console.set(rhodium::organ::START, 0)
+        }
+        self.drag = None;
+    }
     fn release_input(&mut self) {
         self.lift();
         self.untype();
-        self.drag = None;
+        self.stop_drag();
         self.settings = false;
     }
     fn local(&mut self) {
         self.release_input();
+        console::SELECTED.store(false, Release);
         self.page = Page::Local;
         // Session::drop fades playback and restores Local Control for the
         // paired piano. Leave automatic routing disarmed across rescans.
@@ -448,6 +486,7 @@ impl State {
     }
     fn choose(&mut self, grand_piano: bool) {
         self.release_input();
+        console::SELECTED.store(false, Release);
         if grand_piano && grand::BANK.get().is_none() {
             self.page = Page::Library;
             self.close();
@@ -518,6 +557,12 @@ impl State {
         if !self.page.playable() {
             return;
         }
+        if self.page == Page::Organ {
+            self.stop_drag();
+            self.settings = false;
+            self.panel.toggle_organ_xray();
+            return;
+        }
         self.release_input();
         if self.page == Page::Rhodes && self.panel.xray() {
             self.panel.toggle_xray();
@@ -538,11 +583,19 @@ impl State {
             && (!pressed || (self.page.playable() && self.input == Input::Keyboard))
         {
             self.typed[i] = pressed;
-            let note = 60 + i as u8;
+            if pressed {
+                self.typed_channel[i] = if self.page == Page::Organ {
+                    3 + self.panel.controls.console.get(rhodium::organ::FOCUS)
+                } else {
+                    0
+                };
+            }
+            let ch = self.typed_channel[i];
+            let note = if ch == 5 { 36 } else { 60 } + i as u8;
             let event = if pressed {
-                [144, note, 84]
+                [144 + ch, note, 84]
             } else {
-                [128, note, 64]
+                [128 + ch, note, 64]
             };
             queue.push(0, &event);
         }
@@ -551,22 +604,26 @@ impl State {
     fn untype(&mut self) {
         for (i, down) in self.typed.iter_mut().enumerate() {
             if *down {
-                MOUSE.push(0, &[128, 60 + i as u8, 64]);
+                let ch = self.typed_channel[i];
+                MOUSE.push(0, &[128 + ch, if ch == 5 { 36 } else { 60 } + i as u8, 64]);
                 *down = false;
             }
         }
     }
     fn lift(&mut self) {
-        if let Some(key) = self.key.take() {
-            MOUSE.push(0, &[0x80, key, 64]);
+        if let Some((ch, key)) = self.key.take() {
+            MOUSE.push(0, &[0x80 + ch, key, 64]);
         }
     }
     fn press(&mut self, note: u8) {
-        if self.key != Some(note) {
+        self.press_on(0, note)
+    }
+    fn press_on(&mut self, ch: u8, note: u8) {
+        if self.key != Some((ch, note)) {
             self.lift();
             if self.session.is_some() {
-                MOUSE.push(0, &[0x90, note, 92]);
-                self.key = Some(note);
+                MOUSE.push(0, &[0x90 + ch, note, 92]);
+                self.key = Some((ch, note));
             }
         }
     }
@@ -576,9 +633,9 @@ impl State {
     }
     fn panel_press(&mut self, p: Point, bounds: Rect) {
         let layout = PanelLayout::new(bounds, self.page);
-        let p = layout.local(p);
-        let Point { x, y } = p;
-        self.drag = None;
+        let local = layout.local(p);
+        let Point { x, y } = local;
+        self.stop_drag();
         if x.abs() > 256.
             || y < layout.top
             || y > layout.bottom
@@ -621,7 +678,7 @@ impl State {
                 }
             }
         } else if self.page == Page::Rhodes {
-            if over_xray(p) {
+            if over_xray(local) {
                 self.panel.toggle_xray();
                 self.settings = false;
             } else if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
@@ -639,6 +696,16 @@ impl State {
     }
     fn reset_drag(&mut self) {
         match self.drag {
+            Some(Drag::Orbit(_)) => {
+                if let Some(rig) = &mut self.console_rig {
+                    rig.toggle()
+                }
+            }
+            Some(Drag::Organ(i, _) | Drag::Console(i, _, _)) => self
+                .panel
+                .controls
+                .console
+                .set(i, self.panel.organ_preset.organ()[i]),
             Some(Drag::Studio(i, ..)) => self.panel.turn(i, self.panel.preset.levels()[i]),
             Some(Drag::Ambience(..)) => {
                 let (room, _) = self.panel.controls.ambience();
@@ -650,12 +717,36 @@ impl State {
             }
             _ => return,
         }
-        self.drag = None;
+        self.stop_drag();
     }
     fn dragging(&mut self, p: Point, b: Rect) -> bool {
         let dial =
             |y: f64, base: u16| (f64::from(base) + 6. * (y - p.y)).round().clamp(0., 1000.) as u16;
         match self.drag {
+            Some(Drag::Organ(i, r)) => self
+                .panel
+                .controls
+                .console
+                .set(i, organ::value(self.organ_point(p, b), i, r)),
+            Some(Drag::Console(i, y, base)) => {
+                let max = rhodium::organ::limit(i) as f64;
+                let amount = if i == rhodium::organ::EXPRESSION {
+                    (y - p.y) / 105.
+                } else {
+                    (p.y - y) / 62.
+                };
+                self.panel
+                    .controls
+                    .console
+                    .set(i, (base as f64 + amount * max).round().clamp(0., max) as u8)
+            }
+            Some(Drag::Orbit(prev)) => {
+                if let Some(rig) = &mut self.console_rig {
+                    rig.orbit(p.x - prev.x, p.y - prev.y)
+                }
+                self.drag = Some(Drag::Orbit(p));
+            }
+            Some(Drag::Start) => {}
             Some(Drag::Hardware(i, y, base)) => knob(i).store(
                 (base as f64 + 6. * (y - p.y)).clamp(0., 1000.) as u32,
                 Relaxed,
@@ -674,11 +765,15 @@ impl State {
         let x = p.x - b.s.w * 0.5;
         let y = p.y - b.s.h * 0.5;
         if self.settings {
-            self.panel_press(p, b);
+            if self.page == Page::Organ {
+                self.organ_press(p, b, true)
+            } else {
+                self.panel_press(p, b)
+            }
             return true;
         }
-        if self.alpha > 0.02 && (13. ..56.).contains(&p.y) && x.abs() < 174. {
-            if x >= 127. {
+        if self.alpha > 0.02 && (13. ..56.).contains(&p.y) && x.abs() < SELECTOR_EDGE {
+            if x >= SETTINGS_X {
                 self.settings = true;
             } else if let Some((_, _, _, page)) = BUTTONS
                 .iter()
@@ -687,6 +782,7 @@ impl State {
                 match page {
                     Page::Local => self.local(),
                     Page::Grand => self.choose(true),
+                    Page::Organ => self.select_organ(),
                     _ => self.choose(false),
                 }
             }
@@ -727,7 +823,9 @@ extern "C" fn draw(v: Id, _: Id, _rect: Rect) {
         let bounds = msg!(Rect, v, "bounds");
         STATE.with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
-                if s.page != Page::Library {
+                if s.page == Page::Organ {
+                    paint::draw_organ(g, bounds, &mut s);
+                } else if s.page != Page::Library {
                     if let Some(stage) = &mut s.stage {
                         stage.draw(g, bounds);
                     }
@@ -759,7 +857,7 @@ extern "C" fn mouse(v: Id, action: Id, e: Id) {
             }
             if action == sel!("mouseUp:") {
                 s.lift();
-                s.drag = None;
+                s.stop_drag();
                 if s.settings {
                     s.panel.checkpoint();
                 }
@@ -776,6 +874,13 @@ extern "C" fn mouse(v: Id, action: Id, e: Id) {
                 return;
             }
             if !s.page.playable() || s.settings {
+                return;
+            }
+            if s.page == Page::Organ {
+                s.organ_press(p, b, down);
+                if down && msg!(isize, e, "clickCount") == 2 {
+                    s.reset_drag()
+                }
                 return;
             }
             match s.stage.as_ref().and_then(|stage| stage.pick(p, b)) {
@@ -812,7 +917,19 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
                     18 => s.choose(false),
                     19 => s.choose(true),
                     20 => s.local(),
-                    53 if s.settings => {s.drag = None; s.settings = false; s.panel.checkpoint();},
+                    21 => s.select_organ(),
+                    49 if s.page == Page::Organ => {
+                        if !msg!(bool, e, "isARepeat") {
+                            let c = &s.panel.controls.console;
+                            let i = rhodium::organ::FAST;
+                            c.speed(1 - c.get(i));
+                        }
+                    },
+                    53 if s.settings => {
+                        s.stop_drag();
+                        s.settings = false;
+                        s.panel.checkpoint();
+                    },
                     53 if s.page == Page::Library => s.choose(false),
                     53=>{
                        let win=obj!(v,"window");
@@ -825,13 +942,15 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
                 return;
             }
             s.lift();
-            s.drag = None;
+            s.stop_drag();
             if action == sel!("switchAngle:") {
                 s.camera();
             } else if action == sel!("selectStage:") {
                 s.choose(false);
             } else if action == sel!("selectLocal:") {
                 s.local();
+            } else if action == sel!("selectOrgan:") {
+                s.select_organ();
             } else if action == sel!("selectGrand:") {
                 s.choose(true);
             } else {
@@ -917,7 +1036,7 @@ extern "C" fn lifecycle(v: Id, action: Id, _: Id) {
             } else if action == sel!("windowDidResignKey:") {
                 s.lift();
                 s.untype();
-                s.drag = None;
+                s.stop_drag();
             } else {
                 if action == sel!("applicationWillTerminate:") {
                     s.task = None;
@@ -981,6 +1100,7 @@ unsafe fn make_view(frame: Rect) -> Id {
     method!("switchAngle:", command, "v@:@");
     method!("selectStage:", command, "v@:@");
     method!("selectLocal:", command, "v@:@");
+    method!("selectOrgan:", command, "v@:@");
     method!("selectGrand:", command, "v@:@");
     method!("mouseMoved:", mouse, "v@:@");
     method!("acceptsFirstResponder", flipped, "B@:");
@@ -1015,6 +1135,11 @@ unsafe fn menu(app: Id, view: Id) {
         ("Switch Camera", sel!("switchAngle:"), "k"),
         ("Rhodes", sel!("selectStage:"), "1"),
         ("Grand Piano", sel!("selectGrand:"), "2"),
+        (
+            "Other — Hammond B-3 + Leslie 122",
+            sel!("selectOrgan:"),
+            "4",
+        ),
         ("Local", sel!("selectLocal:"), "3"),
     ] {
         let entry =
@@ -1038,7 +1163,7 @@ pub(super) fn check_local(session: Session) {
     let mut state = State::new();
     state.session = Some(session);
     state.alpha = 1.;
-    assert!(state.overlay_click(pt(W / 2. + 83., 35.), rect(0., 0., W, H)));
+    assert!(state.overlay_click(pt(W / 2. + BUTTONS[3].0, 35.), rect(0., 0., W, H)));
     assert_eq!(state.page, Page::Local);
     assert!(state.session.is_none());
     state.scan();
@@ -1067,9 +1192,11 @@ pub fn run() {
         let view = make_view(frame);
         if arg != "--icon" {
             STATE.with_borrow_mut(|s| {
-                let mut stage = Rig::new(arg.starts_with("--grand"));
-                stage.preview(&arg);
-                s.stage = Some(stage);
+                if !arg.starts_with("--organ") {
+                    let mut stage = Rig::new(arg.starts_with("--grand"));
+                    stage.preview(&arg);
+                    s.stage = Some(stage);
+                }
                 if matches!(
                     arg.as_str(),
                     "--selector" | "--library" | "--grand-menu" | "--progress" | "--local"
@@ -1084,6 +1211,22 @@ pub fn run() {
                 }
                 if arg.starts_with("--grand") {
                     s.page = Page::Grand;
+                }
+                if arg.starts_with("--organ") {
+                    s.select_organ();
+                    s.alpha = 1.;
+                    if arg == "--organ-xray" {
+                        s.panel.toggle_organ_xray();
+                        let mut engine = rhodium::organ::Organ::new(48000.);
+                        for (part, key) in [(2, 41), (1, 57), (1, 65), (0, 72), (0, 76)] {
+                            engine.note(part, key, true)
+                        }
+                        for _ in 0..4800 {
+                            engine.sample();
+                        }
+                        s.panel.controls.console.publish(engine.motion());
+                    }
+                    s.animate(None);
                 }
                 if arg == "--progress" {
                     s.progress = Some(("Downloading", 0.415));
@@ -1109,6 +1252,9 @@ pub fn run() {
                 | "--grand-playing"
                 | "--tracking"
                 | "--xray"
+                | "--organ"
+                | "--organ-settings"
+                | "--organ-xray"
                 | "--local"
                 | "--left"
                 | "--right"
@@ -1207,6 +1353,32 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn organ_preset_buttons_recall_without_closing_settings() {
+        use rhodium::organ::{Panel, ROOM};
+        let mut s = State::new();
+        s.page = Page::Organ;
+        s.settings = true;
+        let b = rect(0., 0., W, H);
+        for (x, preset) in [
+            (604., Preset::Dry),
+            (604., Preset::Dry),
+            (516., Preset::Lush),
+        ] {
+            s.panel.controls.console.set(ROOM, 99);
+            assert!(s.overlay_click(pt(x, 90.), b));
+            assert!(s.settings);
+            assert_eq!(s.panel.organ_preset, preset);
+            assert_eq!(s.panel.controls.console.panel(), preset.organ());
+            s.panel.controls.console.set(ROOM, 1);
+            s.drag = Some(Drag::Organ(ROOM, b));
+            s.reset_drag();
+            assert_eq!(s.panel.controls.console.get(ROOM), preset.organ()[ROOM]);
+        }
+        assert_eq!(s.panel.controls.console.panel(), Panel::lush());
+    }
+
     #[test]
     fn audition_from_settings_keeps_the_panel_open_and_ignores_key_repeat() {
         let mut state = State::new();
@@ -1249,7 +1421,7 @@ mod tests {
         assert_eq!(s.alpha, 0.);
         assert!(!s.overlay_click(pt(W / 2., 35.), b));
         s.alpha = 1.;
-        assert!(s.overlay_click(pt(W / 2., 35.), b));
+        assert!(s.overlay_click(pt(W / 2. + BUTTONS[1].0, 35.), b));
         assert_eq!(s.page, Page::Library);
         s.last_input = Instant::now() - Duration::from_secs(5);
         for _ in 0..22 {
@@ -1258,7 +1430,13 @@ mod tests {
         assert_eq!(s.alpha, 0.);
         assert!(!s.settings);
         s.alpha = 1.;
-        assert!(s.overlay_click(pt(W / 2. + 83., 35.), b));
+        assert!(s.overlay_click(pt(W / 2. + BUTTONS[2].0, 35.), b));
+        assert_eq!(s.page, Page::Organ);
+        assert!(s.animate(None));
+        assert!(s.console_rig.is_some());
+        s.camera();
+        assert!(s.panel.organ_xray && s.animate(None) && s.animate(None));
+        assert!(s.overlay_click(pt(W / 2. + BUTTONS[3].0, 35.), b));
         assert_eq!(s.page, Page::Local);
         s.scan();
         assert!(s.session.is_none());
@@ -1398,7 +1576,7 @@ mod tests {
         let mut s = State::new();
         s.alpha = 1.;
         let b = rect(0., 0., W, H);
-        s.overlay_click(pt(W / 2. + 133., 35.), b);
+        s.overlay_click(pt(W / 2. + SETTINGS_X + 6., 35.), b);
         assert!(s.settings);
         let layout = PanelLayout::new(b, s.page);
         for (dx, input, _) in INPUT_SEGMENTS {
@@ -1430,7 +1608,7 @@ mod walkthrough {
         let b = rect(0., 0., W, H);
         s.alpha = 1.;
         let cached = install::installed();
-        assert!(s.overlay_click(pt(W / 2. + 30., 35.), b));
+        assert!(s.overlay_click(pt(W / 2. + BUTTONS[1].0, 35.), b));
         if !cached {
             assert!(s.task.is_none());
             assert!(s.overlay_click(pt(W / 2., H / 2. + 52.), b));

@@ -142,7 +142,15 @@ unsafe fn dial(g: Id, x: f64, amount: u16, label: &str, adjusting: bool) {
     }
 }
 
-unsafe fn segment(g: Id, x: f64, y: f64, width: f64, label: &str, selected: bool, modified: bool) {
+pub(super) unsafe fn segment(
+    g: Id,
+    x: f64,
+    y: f64,
+    width: f64,
+    label: &str,
+    selected: bool,
+    modified: bool,
+) {
     if selected {
         gradient(
             g,

@@ -1,6 +1,6 @@
 # Rhodium
 
-Rhodium is a standalone MIDI instrument for macOS. Play a [physically modeled Rhodes Mark I](MODEL.md) or a sampled grand piano. Both have 88 keys and a 3D camera that follows your playing.
+Rhodium is a standalone MIDI instrument for macOS. Play a [physically modeled Rhodes Mark I](MODEL.md), a sampled grand piano or a Hammond B-3 with a Leslie 122. On all three instruments, a 3D camera follows your playing. X-ray shows how the Rhodes and organ make sound.
 
 <p align="center">
   <a href="art/screenshots/rhodes.png"><img src="art/screenshots/rhodes.png" width="49%" alt="Rhodium’s Rhodes screen showing the 88-key Mark I and instrument selector"></a>
@@ -20,10 +20,44 @@ Move the mouse or press a Mac key to reveal the controls. Press **⌘,** for set
 | **1** | Rhodes |
 | **2** | Grand Piano |
 | **3** | Local — return control to your piano |
+| **4** | Other — Hammond B-3 + Leslie 122 |
 
 The Rhodes is ready immediately. Drag the two knobs on the instrument to adjust volume and bass. For the grand, select **Download sounds** once (790 MB). It then works offline.
 
 In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the on-screen keys in either mode. Press **⌘K** to switch cameras.
+
+## Other · Hammond B-3 + Leslie 122
+
+Select **Other** to the right of **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** or press **⌘K** to open the speaker cabinet and watch the horn and bass rotor change speed independently.
+
+<p align="center">
+  <a href="art/screenshots/organ.png"><img src="art/screenshots/organ.png" width="49%" alt="Hammond B-3 in walnut with two manuals, pedalboard and matching Leslie 122"></a>
+  <a href="art/screenshots/organ-xray.jpg"><img src="art/screenshots/organ-xray.jpg" width="49%" alt="Hammond B-3 showing the tonewheel pickup, drawbar levels, scanner and open Leslie cabinet"></a>
+</p>
+
+Open [**Organ settings**](art/screenshots/organ-settings.png) (**⌘,**) to choose a sound. A dot marks an edited preset. Select it again to reset all 38 drawbars, both manual registrations, switches, levels, speaker, room and **Play on**. Double-click a drawbar or slider to reset just that control. Rhodium saves the organ separately from the pianos.
+
+- **Lush** is the starting sound for a new setup. Upper B pairs `888600000` with C3 chorus, soft fast third-harmonic percussion, a slow Leslie and 38% room. Try upper A♯ for a brighter gospel sound with the 1′ drawbar. The lower manual and pedals stay off the scanner.
+- **Dry** uses `888000000` straight from the console with percussion, chorus, Leslie and room off. Choose **Chorale** or **Tremolo**, press **Space**, or move the half-moon switch to bring the Leslie back in.
+
+<details>
+<summary>How we chose the Lush registration</summary>
+
+We compared the jazz, blues and gospel registrations in [setBfree](https://deb.debian.org/debian/pool/main/s/setbfree/) (`default.pgm` and `popular.pgm`) with the B-3 banks in [Bristol](https://deb.debian.org/debian/pool/main/b/bristol/) (memories 3 and 19). The three full drawbars in `888000000` give the lead its body. Bringing the 4′ up to 6 adds an octave at about half the amplitude of a full drawbar. The upper A♯ bank puts the 1′ at 6 instead, where percussion cannot take its contact.
+
+On the same 20-second performance, the Lush and Dry outputs both measured −16.5 LUFS integrated. Lush leaves space for the attack by using the slower Leslie speed and a short room return. The lower A♯ bank (`008530000`) leaves the low register to the pedals. Select lower B (`838000000`) for left-hand bass.
+
+</details>
+
+- In the normal view, drag the case or background to orbit the model. Double-click the background to resume tracking. While tracking, double-click to pin or release the close-up.
+- Play either 61-key manual or the 25 pedals directly. **Play on** routes the Mac keyboard and MIDI channel 1 to the selected part. Channels 2 and 3 always play the lower manual and pedals. The manuals use MIDI notes 36–96, the pedals 36–60 and the reverse preset keys 24–35.
+- Drag the drawbars on the console or in settings. On each manual, **C** cancels the sound, **C♯** through **A** recall fixed registrations, and **A♯** and **B** select separate sets of nine drawbars. The pedals have their own 16′ and 8′ drawbars.
+- **Percussion** works on upper **B** and takes over its 1′ contact. Choose second or third harmonic, normal or soft level and fast or slow decay. Release every upper key before the next accent. Select V1–V3 or C1–C3 and switch the scanner on separately for Swell and Great.
+- Use **Expression** (CC11) for phrasing, **Soft volume** for a quieter console and **Cabinet volume** to set the Leslie drive. CC1 switches to Tremolo at 64. The organ starts running. If the motor stops, turn on **Run** and hold **Start** for about five seconds.
+
+The engine synthesizes 91 shared tonewheels without samples. X-ray shows the pickup and mix signals alongside a magnified tonewheel and vibrato scanner. The wheel moves in slow motion so you can see the teeth pass the pickup. The fixed registrations, scanner circuit and rotor response are approximations. These screenshots use the app’s drawing code with substitute fonts on Linux.
+
+The [editable Blender scene](art/Hammond%20B-3.blend) has camera markers for the full instrument (frame 1), manuals (46) and open cabinet (91). To rebuild the scene and the articulated mesh in `assets/organ.r3d`, run `blender -b -t 4 -P art/organ.py` from the repository root with Blender 4.3.
 
 ## Rhodes X-ray
 
@@ -53,14 +87,16 @@ Rhodium automatically saves MIDI strike counts for the last 12 sessions in `~/Li
 
 On an Apple Silicon Mac running macOS 13 or later, install Rust and Xcode Command Line Tools. Run `./build.sh` to create `dist/Rhodium.app`.
 
-## Test the Rhodes
+## Test
 
-With Rust on macOS or Linux, run the engine tests and time a 105-strike performance through Lush at 48 kHz with 64-frame buffers. Neither command opens an audio device.
+With Rust on macOS or Linux, run the engine tests and time a 105-strike Rhodes performance through Lush at 48 kHz with 64-frame buffers. Neither command opens an audio device.
 
 ```sh
 cargo test --release --lib
 cargo run --release --bin lab -- live 48000 64 score
 ```
+
+On macOS, `cargo run --release --bin rhodium -- --self-test` also checks MIDI routing and switching between the Rhodes and organ without opening an audio device.
 
 See [Rhodes regulation and playback checks](validation/REGULATION.md) for level-matched previews, comparisons with recorded notes and the limits of the timing tests.
 

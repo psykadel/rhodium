@@ -1,5 +1,5 @@
-//! Apple fixed-function GPU pipeline. Rust supplies the geometry, view matrix,
-//! four-component projective UVs and a depth buffer. No shader compiler needed.
+//! Offscreen OpenGL context shared by the piano and organ renderers.
+//! The pianos use fixed-function projective UVs. The organ shades its mesh in GLSL.
 use super::*;
 const ARRAY: u32 = 0x8892;
 const INDEX: u32 = 0x8893;
@@ -85,7 +85,38 @@ impl Drop for Restore {
         }
     }
 }
+pub(super) mod organ;
 impl Context {
+    unsafe fn target(width: usize, height: usize) -> Option<Self> {
+        let mut fmt = null_mut();
+        let mut n = 0;
+        if CGLChoosePixelFormat([73, 96, 8, 24, 0].as_ptr(), &mut fmt, &mut n) != 0 || fmt.is_null()
+        {
+            return None;
+        }
+        let mut context = null_mut();
+        let status = CGLCreateContext(fmt, null_mut(), &mut context);
+        CGLReleasePixelFormat(fmt);
+        if status != 0 || context.is_null() {
+            return None;
+        }
+        let ctx = Context(context);
+        let _prev = ctx.enter()?;
+        let mut fb = 0;
+        glGenFramebuffersEXT(1, &mut fb);
+        glBindFramebufferEXT(FB, fb);
+        for (channel, format) in [(0x8ce0, 0x8058), (0x8d00, 0x81a6)] {
+            let mut rb = 0;
+            glGenRenderbuffersEXT(1, &mut rb);
+            glBindRenderbufferEXT(RB, rb);
+            glRenderbufferStorageEXT(RB, format, width as i32, height as i32);
+            glFramebufferRenderbufferEXT(FB, channel, RB, rb);
+        }
+        if glCheckFramebufferStatusEXT(FB) != 0x8cd5 {
+            return None;
+        }
+        Some(ctx)
+    }
     unsafe fn enter(&self) -> Option<Restore> {
         let prev = CGLGetCurrentContext();
         (CGLSetCurrentContext(self.0) == 0).then_some(Restore(prev))
@@ -292,34 +323,8 @@ impl Orbit {
         let cam = &stage.cam;
         let grand = stage.grand;
         unsafe {
-            let mut fmt = null_mut();
-            let mut n = 0;
-            if CGLChoosePixelFormat([73, 96, 8, 24, 0].as_ptr(), &mut fmt, &mut n) != 0
-                || fmt.is_null()
-            {
-                return None;
-            }
-            let mut context = null_mut();
-            let status = CGLCreateContext(fmt, null_mut(), &mut context);
-            CGLReleasePixelFormat(fmt);
-            if status != 0 || context.is_null() {
-                return None;
-            }
-            let ctx = Context(context);
+            let ctx = Context::target(X, Y)?;
             let _prev = ctx.enter()?;
-            let mut fb = 0;
-            glGenFramebuffersEXT(1, &mut fb);
-            glBindFramebufferEXT(FB, fb);
-            for (channel, format) in [(0x8ce0, 0x8058), (0x8d00, 0x81a6)] {
-                let mut rb = 0;
-                glGenRenderbuffersEXT(1, &mut rb);
-                glBindRenderbufferEXT(RB, rb);
-                glRenderbufferStorageEXT(RB, format, X as i32, Y as i32);
-                glFramebufferRenderbufferEXT(FB, channel, RB, rb);
-            }
-            if glCheckFramebufferStatusEXT(FB) != 0x8cd5 {
-                return None;
-            }
             let mut tex = 0;
             glGenTextures(1, &mut tex);
             glBindTexture(TEX, tex);

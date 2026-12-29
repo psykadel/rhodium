@@ -1,6 +1,8 @@
 //! Per-MIDI-source touch, session diagnostics and instrument controls.
 //! AppKit owns persistence. Audio reads an atomic preset and counts strikes.
 mod feel;
+use super::console::Console;
+use rhodium::organ::{Panel, COUNT, START};
 mod touch;
 use rhodium::studio::{Levels, Room, DRY, LUSH};
 use std::{
@@ -19,6 +21,7 @@ use touch::Touch;
 
 pub struct Controls {
     pub touch: Touch,
+    pub console: Arc<Console>,
     levels: AtomicU64,
     ambience: AtomicU32,
 }
@@ -42,16 +45,29 @@ impl Controls {
         let bits = self.levels.load(Relaxed);
         std::array::from_fn(|i| (bits >> (48 - 16 * i)) as u16)
     }
-    fn new(curves: [i8; 2], levels: Levels, feel: feel::Feel, ambience: (Room, u16)) -> Arc<Self> {
+    fn new(
+        curves: [i8; 2],
+        levels: Levels,
+        feel: feel::Feel,
+        ambience: (Room, u16),
+        console: Arc<Console>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             touch: Touch::new(curves, feel),
+            console,
             levels: AtomicU64::new(pack(levels)),
             ambience: AtomicU32::new(pack_ambience(ambience.0, ambience.1)),
         })
     }
     pub fn isolated() -> Arc<Self> {
         let room = Room::default();
-        Self::new([0, 0], LUSH, feel::Feel::default(), (room, room.amount()))
+        Self::new(
+            [0, 0],
+            LUSH,
+            feel::Feel::default(),
+            (room, room.amount()),
+            Arc::default(),
+        )
     }
 }
 
@@ -61,6 +77,18 @@ pub enum Preset {
     Dry,
 }
 impl Preset {
+    pub fn organ(self) -> Panel {
+        match self {
+            Self::Lush => Panel::lush(),
+            Self::Dry => Panel::dry(),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lush => "lush",
+            Self::Dry => "dry",
+        }
+    }
     pub fn levels(self) -> Levels {
         match self {
             Self::Lush => LUSH,
@@ -72,10 +100,12 @@ impl Preset {
 pub struct Settings {
     pub controls: Arc<Controls>,
     pub preset: Preset,
+    pub organ_preset: Preset,
     pub warning: Option<&'static str>,
     root: Option<PathBuf>,
     curves: BTreeMap<i32, [i8; 2]>,
     xray: bool,
+    pub organ_xray: bool,
     replicate: bool,
     learned: BTreeMap<i32, feel::Range>,
     window: [u32; 128],
@@ -90,10 +120,12 @@ impl Default for Settings {
         Self {
             controls: Controls::isolated(),
             preset: Preset::Lush,
+            organ_preset: Preset::Lush,
             warning: None,
             root: None,
             curves: BTreeMap::new(),
             xray: false,
+            organ_xray: false,
             replicate: true,
             learned: BTreeMap::new(),
             window: [0; 128],
@@ -133,6 +165,31 @@ impl Settings {
                         if let Some(&room) = Room::ALL.get(i) {
                             s.controls.ambience.store(pack_ambience(room, v), Relaxed);
                         }
+                    }
+                }
+                ["organ-xray", flag] => s.organ_xray = *flag == "on",
+                ["organ-sound", name @ ("lush" | "dry")] => {
+                    s.organ_preset = if *name == "dry" {
+                        Preset::Dry
+                    } else {
+                        Preset::Lush
+                    };
+                }
+                ["organ", values @ ..] if matches!(values.len(), 54 | COUNT) => {
+                    if let Some(p) = values
+                        .iter()
+                        .map(|v| v.parse::<u8>())
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .ok()
+                        .map(|mut v| {
+                            // Pre-preset files played through the Leslie, with no room.
+                            v.resize(COUNT, 0);
+                            v
+                        })
+                        .and_then(|v| v.try_into().ok())
+                        .and_then(Panel::from_values)
+                    {
+                        s.controls.console.recall(p);
                     }
                 }
                 ["xray", flag @ ("on" | "off")] => s.xray = *flag == "on",
@@ -189,6 +246,7 @@ impl Settings {
                 self.controls.levels(),
                 feel,
                 self.controls.ambience(),
+                self.controls.console.clone(),
             );
             self.window.fill(0);
             self.session = None;
@@ -206,6 +264,11 @@ impl Settings {
     }
     pub fn toggle_xray(&mut self) {
         self.xray = !self.xray;
+        self.dirty = true;
+        self.checkpoint();
+    }
+    pub fn toggle_organ_xray(&mut self) {
+        self.organ_xray = !self.organ_xray;
         self.dirty = true;
         self.checkpoint();
     }
@@ -249,6 +312,11 @@ impl Settings {
             self.source.map_or(0, |(_, v)| v)
         }
     }
+    pub fn select_organ(&mut self, preset: Preset) {
+        self.organ_preset = preset;
+        self.controls.console.recall(preset.organ());
+        self.dirty = true;
+    }
     pub fn select(&mut self, preset: Preset) {
         self.preset = preset;
         self.controls.levels.store(pack(preset.levels()), Relaxed);
@@ -276,12 +344,9 @@ impl Settings {
             }
         }
         let Some(root) = &self.root else { return };
+        self.dirty |= self.controls.console.changed.swap(false, AcqRel);
         if self.dirty {
-            let preset = if self.preset == Preset::Dry {
-                "dry"
-            } else {
-                "lush"
-            };
+            let preset = self.preset.name();
             let [a, b, c, d] = self.controls.levels();
             let mut prefs = format!("sound {preset} {a} {b} {c} {d}\n");
             let (room, amount) = self.controls.ambience();
@@ -293,6 +358,20 @@ impl Settings {
             )
             .unwrap();
             writeln!(&mut prefs, "xray {}", if self.xray { "on" } else { "off" }).unwrap();
+            writeln!(
+                &mut prefs,
+                "organ-xray {}",
+                if self.organ_xray { "on" } else { "off" }
+            )
+            .unwrap();
+            writeln!(&mut prefs, "organ-sound {}", self.organ_preset.name()).unwrap();
+            prefs.push_str("organ");
+            let mut console = self.controls.console.panel();
+            console.set(START, 0);
+            for v in console.values() {
+                write!(&mut prefs, " {v}").unwrap();
+            }
+            prefs.push('\n');
             for (id, range) in &self.learned {
                 writeln!(&mut prefs, "feel {id} {} {}", range.0, range.1).unwrap();
             }
@@ -366,6 +445,65 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("rhodium-{name}-{unique}"))
+    }
+
+    #[test]
+    fn organ_recall_resets_edits_and_persists_separately_from_the_pianos() {
+        use rhodium::organ::{limit, ROOM};
+        let root = scratch("organ-preset");
+        let mut s = Settings::load(root.clone());
+        assert_eq!(s.organ_preset, Preset::Lush);
+        assert_eq!(s.controls.console.panel(), Panel::lush());
+        s.toggle_organ_xray();
+        s.set_ambience(Room::Studio, 173);
+        for preset in [Preset::Dry, Preset::Lush, Preset::Dry] {
+            for i in 0..COUNT {
+                s.controls.console.set(i, limit(i) - preset.organ()[i]);
+            }
+            s.select_organ(preset);
+            assert_eq!(s.controls.console.panel(), preset.organ());
+            assert_eq!(s.controls.levels(), LUSH);
+            assert_eq!(s.controls.ambience(), (Room::Studio, 173));
+            assert!(s.organ_xray);
+        }
+        s.controls.console.set(ROOM, 37);
+        s.connect(Some((29, 0)));
+        s.checkpoint();
+        let mut loaded = Settings::load(root.clone());
+        assert_eq!(loaded.organ_preset, Preset::Dry);
+        assert_eq!(loaded.controls.console.get(ROOM), 37);
+        assert_eq!(loaded.preset, Preset::Lush);
+        loaded.select_organ(Preset::Dry);
+        assert_eq!(loaded.controls.console.panel(), Panel::dry());
+        loaded.select(Preset::Dry);
+        loaded.select_organ(Preset::Lush);
+        assert_eq!(loaded.controls.levels(), DRY);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pre_preset_files_keep_their_original_stops_and_unprocessed_leslie() {
+        use rhodium::organ::{DIRECT, ROOM};
+        let root = scratch("organ-v1");
+        let path = root.join(PREFS);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut old = Panel::lush();
+        old.set(7, 6);
+        old.set(ROOM, 0);
+        let line = old.values()[..54]
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        fs::write(
+            &path,
+            format!("organ {line}\norgan {line} 1\norgan {line} 1 128\n"),
+        )
+        .unwrap();
+        let s = Settings::load(root.clone());
+        assert_eq!(s.controls.console.panel(), old);
+        assert_eq!(s.controls.console.get(DIRECT), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -491,6 +629,27 @@ mod tests {
         let loaded = Settings::load(root.clone());
         assert_eq!(loaded.controls.ambience(), (Room::Studio, 0));
         assert_eq!(loaded.controls.levels(), LUSH);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn organ_stops_survive_reconnect_and_restart_but_starter_does_not_latch() {
+        use rhodium::organ::{FAST, LOWER, START};
+        let root = scratch("organ");
+        let mut prefs = Settings::load(root.clone());
+        prefs.toggle_organ_xray();
+        for (i, v) in [(14, 7), (FAST, 1), (START, 1), (LOWER, 11)] {
+            prefs.controls.console.set(i, v)
+        }
+        prefs.connect(Some((12, 0)));
+        assert_eq!(prefs.controls.console.get(14), 7);
+        let loaded = Settings::load(root.clone());
+        assert!(loaded.organ_xray && !loaded.xray());
+        let stops = loaded.controls.console.panel();
+        assert_eq!(
+            (stops[14], stops[FAST], stops[LOWER], stops[START]),
+            (7, 1, 11, 0)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

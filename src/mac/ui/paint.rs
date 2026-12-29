@@ -1,5 +1,7 @@
 use super::*;
+mod b3;
 mod panel;
+pub(super) use b3::draw_organ;
 mod xray;
 pub(super) use xray::Cutaway;
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -217,7 +219,11 @@ pub(super) unsafe fn overlay(g: Id, b: Rect, s: &State) {
     if s.settings {
         ink(g, 0, 0.54);
         CGContextFillRect(g, b);
-        panel::draw(g, b, s);
+        if s.page == Page::Organ {
+            b3::settings(g, b, s)
+        } else {
+            panel::draw(g, b, s)
+        }
         return;
     }
     let alpha = s.alpha;
@@ -228,8 +234,23 @@ pub(super) unsafe fn overlay(g: Id, b: Rect, s: &State) {
     CGContextSetAlpha(g, alpha);
     CGContextBeginTransparencyLayer(g, null_mut());
     let t = 35. - 6. * (1. - alpha);
-    round(g, rect(x - 174., t - 20., 348., 40.), 20., 0x39393a);
-    round(g, rect(x - 173., t - 19., 346., 38.), 19., 0x111113);
+    round(
+        g,
+        rect(x - SELECTOR_EDGE, t - 20., SELECTOR_EDGE * 2., 40.),
+        20.,
+        0x39393a,
+    );
+    round(
+        g,
+        rect(
+            x - SELECTOR_EDGE + 1.,
+            t - 19.,
+            SELECTOR_EDGE * 2. - 2.,
+            38.,
+        ),
+        19.,
+        0x111113,
+    );
     for (dx, w, name, page) in BUTTONS {
         let on = s.page == page || (page == Page::Grand && s.page == Page::Library);
         let hot = (s.cursor.x - x - dx).abs() < w / 2. && (s.cursor.y - t).abs() < 20.;
@@ -268,12 +289,12 @@ pub(super) unsafe fn overlay(g: Id, b: Rect, s: &State) {
             "HelveticaNeue",
         );
     }
-    fill(g, rect(x + 127., t - 7., 1., 14.), 0x373739);
+    fill(g, rect(x + SETTINGS_X, t - 7., 1., 14.), 0x373739);
     // Three miniature faders open the routing sheet.
     for (i, pos) in [-3., 3., -1.].into_iter().enumerate() {
         let cy = t - 5. + i as f64 * 5.;
-        fill(g, rect(x + 141., cy - 0.5, 15., 1.), MUTED);
-        dot(g, x + 148.5 + pos, cy, 1.7, WARM);
+        fill(g, rect(x + SETTINGS_X + 14., cy - 0.5, 15., 1.), MUTED);
+        dot(g, x + SETTINGS_X + 21.5 + pos, cy, 1.7, WARM);
     }
     CGContextEndTransparencyLayer(g);
     CGContextRestoreGState(g);
@@ -329,7 +350,8 @@ pub(super) unsafe fn snapshot(view: Id, arg: &str) {
     } else {
         CGContextScaleCTM(g, 2., 2.);
         STATE.with_borrow_mut(|s| {
-            s.settings = arg.starts_with("--settings") || arg == "--grand-settings";
+            s.settings = arg.starts_with("--settings")
+                || matches!(arg, "--grand-settings" | "--organ-settings");
             if s.settings {
                 s.usb = matches!(arg, "--settings-usb" | "--grand-settings");
                 s.input = if s.usb { Input::Midi } else { Input::Keyboard };

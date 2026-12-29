@@ -8,6 +8,7 @@ mod lid;
 mod orbit;
 mod xray;
 pub(super) use director::Rig;
+pub(super) use orbit::organ::{ConsoleRig, Hit};
 
 // Decode only when the pointer reaches the X-ray button. If the user
 // clicks straight away (or opens with X-ray saved), LazyLock also handles

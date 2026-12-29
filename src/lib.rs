@@ -316,6 +316,7 @@ impl Instrument {
     }
 }
 pub mod midi;
+pub mod organ;
 pub mod studio;
 
 #[cfg(feature = "calibration")]

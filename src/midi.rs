@@ -95,6 +95,10 @@ impl Queue {
         self.events(until, decoder, |e| e.apply(p));
     }
     pub fn events(&self, until: u64, decoder: &mut Decoder, mut receive: impl FnMut(Event)) {
+        self.routed(until, decoder, |_, event| receive(event))
+    }
+    /// Preserve the zero-based channel for instruments with multiple manuals.
+    pub fn routed(&self, until: u64, decoder: &mut Decoder, mut receive: impl FnMut(u8, Event)) {
         let mut r = self.read.load(Relaxed);
         let w = self.write.load(Acquire);
         while r != w {
@@ -104,7 +108,8 @@ impl Queue {
             }
             let raw = slot.1.load(Relaxed).to_le_bytes();
             for &b in &raw[1..=raw[0] as usize] {
-                decoder.byte(b, &mut receive);
+                let ch = decoder.status & 15;
+                decoder.byte(b, &mut |e| receive(ch, e));
             }
             r = r.wrapping_add(1);
         }

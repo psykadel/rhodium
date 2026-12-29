@@ -711,7 +711,25 @@ pub fn test_callback() {
     MIDI.push(0, &[0xb0, 120, 0]);
     player.render(&mut buf);
     assert!(buf.iter().all(|&v| v == 0.));
-    println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch and panic verified. No audio device opened.");
+    // Exercise the same real-time routing and crossfade as the Other selector.
+    // The three parts must play together without affecting piano touch learning.
+    console::SELECTED.store(true, Release);
+    MIDI.push(0, &[0x90, 60, 91, 0x91, 55, 76, 0x92, 36, 94, 0xb0, 1, 127]);
+    for _ in 0..20 {
+        player.render(&mut buf);
+    }
+    let motion = panel.controls.console.motion();
+    assert_eq!(motion.held, [1 << 24, 1 << 19, 1]);
+    assert!(motion.rotors[0].1 > 40. && motion.rotors[1].1 > 36.);
+    assert!(buf.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(panel.controls.touch.count(), 1);
+    console::SELECTED.store(false, Release);
+    for _ in 0..8 {
+        player.render(&mut buf);
+    }
+    assert_eq!(player.organ.engine.motion().held, [0; 3]);
+    assert!(buf.iter().all(|&v| v == 0.));
+    println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch, panic and organ routing verified. No audio device opened.");
 }
 
 // Manual host integration test. Only a temporary virtual MIDI source and
