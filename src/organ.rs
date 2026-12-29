@@ -344,9 +344,10 @@ impl Organ {
                 .sample(voiced * self.expression * 0.115, &self.panel, &self.table);
         // Leave normal playing untouched. Soften just the occasional peak
         // where the room return reinforces a heavily driven cabinet.
+        let trim = self.cabinet.output_trim();
         self.room.process(output).map(|x| {
             let excess = x.abs() - 0.9;
-            if excess > 0. {
+            trim * if excess > 0. {
                 (0.9 + excess / (1. + 10. * excess)).copysign(x)
             } else {
                 x
@@ -386,6 +387,37 @@ mod tests {
     }
 
     #[test]
+    fn factory_chord_levels_track_the_matching_rhodes_preset() {
+        use crate::{
+            studio::{Studio, DRY, LUSH},
+            Instrument, Quality,
+        };
+        // One second at the Mac keyboard velocity includes the Rhodes attack
+        // and decay as well as the sustained organ and moving Leslie.
+        for (panel, levels) in [(Panel::dry(), DRY), (Panel::lush(), LUSH)] {
+            let mut organ = Organ::new(48000.);
+            organ.configure(panel);
+            let mut rhodes = Instrument::new(48000., Quality::Live);
+            let mut studio = Studio::new(48000., levels);
+            for n in [60, 64, 67, 71] {
+                organ.note(0, n, true);
+                rhodes.strike(n, 84. / 127., 0.);
+            }
+            let energy = |pair: [f32; 2]| f64::from(pair[0] * pair[0] + pair[1] * pair[1]);
+            let (mut organ_energy, mut rhodes_energy) = (0., 0.);
+            for _ in 0..48000 {
+                organ_energy += energy(organ.sample());
+                rhodes_energy += energy(studio.process(rhodes.sample()));
+            }
+            let db = 10. * (organ_energy / rhodes_energy).log10();
+            assert!(
+                db.abs() < 3.,
+                "Organ vs Rhodes {levels:?} differed by {db:.1} dB"
+            );
+        }
+    }
+
+    #[test]
     fn direct_is_centred_and_only_lush_leaves_a_stereo_room_tail() {
         for p in [Panel::dry(), Panel::lush()] {
             let mut o = Organ::new(48000.);
@@ -398,7 +430,7 @@ mod tests {
                 peak = peak.max(l.abs());
                 side = side.max((l - r).abs());
             }
-            assert!(peak > 0.05);
+            assert!(peak > 0.02);
             o.note(0, 67, false);
             for _ in 0..4800 {
                 o.sample();

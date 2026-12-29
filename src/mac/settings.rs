@@ -368,7 +368,7 @@ impl Settings {
             prefs.push_str("organ");
             let mut console = self.controls.console.panel();
             console.set(START, 0);
-            for v in console.values() {
+            for v in console.saved_values() {
                 write!(&mut prefs, " {v}").unwrap();
             }
             prefs.push('\n');
@@ -490,7 +490,9 @@ mod tests {
         let mut old = Panel::lush();
         old.set(7, 6);
         old.set(ROOM, 0);
-        let line = old.values()[..54]
+        let mut values = old.saved_values();
+        values[50] = 127; // The retired master level must not override calibration.
+        let line = values[..54]
             .iter()
             .map(u8::to_string)
             .collect::<Vec<_>>()

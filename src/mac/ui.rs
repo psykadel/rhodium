@@ -55,13 +55,13 @@ impl Page {
 }
 // Selector positions in points relative to the window's horizontal centre.
 const BUTTONS: [(f64, f64, &str, Page); 4] = [
-    (-163., 92., "Rhodes", Page::Rhodes),
-    (-57., 120., "Grand Piano", Page::Grand),
-    (43., 80., "Other", Page::Organ),
-    (123., 80., "Local", Page::Local),
+    (-187., 92., "Rhodes", Page::Rhodes),
+    (-81., 120., "Grand Piano", Page::Grand),
+    (43., 128., "Hammond B3", Page::Organ),
+    (147., 80., "Local", Page::Local),
 ];
-const SELECTOR_EDGE: f64 = 214.;
-const SETTINGS_X: f64 = 167.;
+const SELECTOR_EDGE: f64 = 238.;
+const SETTINGS_X: f64 = 191.;
 #[link(name = "objc")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
@@ -203,7 +203,8 @@ fn over_xray(p: Point) -> bool {
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Organ(usize, Rect),
+    Drawbar(usize, Rect),
+    OrganDial(organ::Dial, f64, u16),
     Console(usize, f64, u8),
     Orbit(Point),
     Start,
@@ -221,7 +222,11 @@ struct PanelLayout {
 impl PanelLayout {
     fn new(bounds: Rect, page: Page) -> Self {
         let top = if page.playable() { -180. } else { -29. };
-        let bottom = if page == Page::Rhodes { 228. } else { 180. };
+        let bottom = if matches!(page, Page::Rhodes | Page::Organ) {
+            228.
+        } else {
+            180.
+        };
         let height = bottom - top;
         let scale = ((bounds.s.h - 16.) / height).min(1.);
         let origin = pt(
@@ -268,6 +273,7 @@ struct State {
     drag: Option<Drag>,
     key: Option<(u8, u8)>,
     console_rig: Option<stage::ConsoleRig>,
+    organ_detail: Option<organ::Detail>,
     typed_channel: [u8; 13],
     typed: [bool; 13],
     last: Instant,
@@ -302,6 +308,7 @@ impl State {
             drag: None,
             key: None,
             console_rig: None,
+            organ_detail: None,
             typed_channel: [0; 13],
             typed: [false; 13],
             last: Instant::now() - Duration::from_secs(5),
@@ -631,6 +638,10 @@ impl State {
         let step = ((x - TOUCH_CENTRE) / TOUCH_STEP).round().clamp(-4., 4.) as i8;
         self.panel.set_touch(self.page == Page::Grand, step);
     }
+    fn open_settings(&mut self) {
+        self.organ_detail = None;
+        self.settings = true;
+    }
     fn panel_press(&mut self, p: Point, bounds: Rect) {
         let layout = PanelLayout::new(bounds, self.page);
         let local = layout.local(p);
@@ -643,6 +654,8 @@ impl State {
         {
             self.settings = false;
             self.panel.checkpoint();
+        } else if self.page == Page::Organ && self.organ_detail.is_some() {
+            self.detail_press(local);
         } else if (y - INPUT_Y).abs() <= 19. && (x + 120.5).abs() <= 104. {
             let input = if x < -120.5 {
                 Input::Midi
@@ -656,6 +669,25 @@ impl State {
                 self.untype();
                 self.scan();
             }
+        } else if matches!(self.page, Page::Rhodes | Page::Organ) && over_xray(local) {
+            if self.page == Page::Organ {
+                self.panel.toggle_organ_xray();
+            } else {
+                self.panel.toggle_xray();
+            }
+            self.settings = false;
+        } else if matches!(self.page, Page::Rhodes | Page::Organ)
+            && (y - XRAY_Y).abs() <= 19.
+            && x.abs() <= 91.
+        {
+            let preset = if x < 0. { Preset::Lush } else { Preset::Dry };
+            if self.page == Page::Organ {
+                self.panel.select_organ(preset);
+            } else {
+                self.panel.select(preset);
+            }
+        } else if self.page == Page::Organ {
+            self.organ_panel_press(local, p.y);
         } else if (x - TOUCH_CENTRE).abs() <= 105.
             && (y - 105.).abs() < 20.
             && self.panel.connected()
@@ -678,14 +710,8 @@ impl State {
                 }
             }
         } else if self.page == Page::Rhodes {
-            if over_xray(local) {
-                self.panel.toggle_xray();
-                self.settings = false;
-            } else if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
+            if (y - FEEL_Y).abs() <= 18. && x.abs() <= FEEL_SWITCH_X + 24. {
                 self.panel.toggle_feel();
-            } else if (y + 144.).abs() <= 19. && x.abs() <= 91. {
-                self.panel
-                    .select(if x < 0. { Preset::Lush } else { Preset::Dry });
             } else if let Some(i) = DIALS
                 .iter()
                 .position(|(cx, _)| (x - cx).hypot(y - DIAL_Y) < 44.)
@@ -701,7 +727,11 @@ impl State {
                     rig.toggle()
                 }
             }
-            Some(Drag::Organ(i, _) | Drag::Console(i, _, _)) => self
+            Some(Drag::OrganDial(d, ..)) => d.reset(
+                &self.panel.controls.console,
+                self.panel.organ_preset.organ(),
+            ),
+            Some(Drag::Drawbar(i, _) | Drag::Console(i, _, _)) => self
                 .panel
                 .controls
                 .console
@@ -723,11 +753,13 @@ impl State {
         let dial =
             |y: f64, base: u16| (f64::from(base) + 6. * (y - p.y)).round().clamp(0., 1000.) as u16;
         match self.drag {
-            Some(Drag::Organ(i, r)) => self
-                .panel
-                .controls
-                .console
-                .set(i, organ::value(self.organ_point(p, b), i, r)),
+            Some(Drag::OrganDial(d, y, base)) => {
+                d.turn(&self.panel.controls.console, dial(y, base))
+            }
+            Some(Drag::Drawbar(i, r)) => self.panel.controls.console.set(
+                i,
+                organ::bar_value(PanelLayout::new(b, self.page).local(p), r),
+            ),
             Some(Drag::Console(i, y, base)) => {
                 let max = rhodium::organ::limit(i) as f64;
                 let amount = if i == rhodium::organ::EXPRESSION {
@@ -765,16 +797,12 @@ impl State {
         let x = p.x - b.s.w * 0.5;
         let y = p.y - b.s.h * 0.5;
         if self.settings {
-            if self.page == Page::Organ {
-                self.organ_press(p, b, true)
-            } else {
-                self.panel_press(p, b)
-            }
+            self.panel_press(p, b);
             return true;
         }
         if self.alpha > 0.02 && (13. ..56.).contains(&p.y) && x.abs() < SELECTOR_EDGE {
             if x >= SETTINGS_X {
-                self.settings = true;
+                self.open_settings();
             } else if let Some((_, _, _, page)) = BUTTONS
                 .iter()
                 .find(|(cx, w, _, _)| (x - cx).abs() <= w * 0.5)
@@ -954,7 +982,12 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
             } else if action == sel!("selectGrand:") {
                 s.choose(true);
             } else {
-                s.settings = !s.settings;
+                if s.settings {
+                    s.settings = false;
+                    s.panel.checkpoint();
+                } else {
+                    s.open_settings();
+                }
             }
         });
         invalidate(v);
@@ -1135,11 +1168,7 @@ unsafe fn menu(app: Id, view: Id) {
         ("Switch Camera", sel!("switchAngle:"), "k"),
         ("Rhodes", sel!("selectStage:"), "1"),
         ("Grand Piano", sel!("selectGrand:"), "2"),
-        (
-            "Other — Hammond B-3 + Leslie 122",
-            sel!("selectOrgan:"),
-            "4",
-        ),
+        ("Hammond B3", sel!("selectOrgan:"), "4"),
         ("Local", sel!("selectLocal:"), "3"),
     ] {
         let entry =
@@ -1355,28 +1384,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn organ_preset_buttons_recall_without_closing_settings() {
-        use rhodium::organ::{Panel, ROOM};
-        let mut s = State::new();
-        s.page = Page::Organ;
-        s.settings = true;
-        let b = rect(0., 0., W, H);
-        for (x, preset) in [
-            (604., Preset::Dry),
-            (604., Preset::Dry),
-            (516., Preset::Lush),
-        ] {
-            s.panel.controls.console.set(ROOM, 99);
-            assert!(s.overlay_click(pt(x, 90.), b));
-            assert!(s.settings);
-            assert_eq!(s.panel.organ_preset, preset);
-            assert_eq!(s.panel.controls.console.panel(), preset.organ());
-            s.panel.controls.console.set(ROOM, 1);
-            s.drag = Some(Drag::Organ(ROOM, b));
-            s.reset_drag();
-            assert_eq!(s.panel.controls.console.get(ROOM), preset.organ()[ROOM]);
+    fn organ_preset_buttons_and_controls_follow_the_rhodes_layout() {
+        use rhodium::organ::{FOCUS, LOWER, ROOM, START};
+        for b in [rect(0., 0., 784., 280.), rect(0., 0., W, H)] {
+            let mut s = State::new();
+            s.page = Page::Organ;
+            s.open_settings();
+            let layout = PanelLayout::new(b, Page::Rhodes);
+            let at = |x: f64, y: f64| {
+                pt(
+                    layout.origin.x + x * layout.scale,
+                    layout.origin.y + y * layout.scale,
+                )
+            };
+            let c = s.panel.controls.console.clone();
+            for (x, preset) in [(44., Preset::Dry), (44., Preset::Dry), (-44., Preset::Lush)] {
+                c.set(ROOM, 99);
+                assert!(s.overlay_click(at(x, XRAY_Y), b));
+                assert!(s.settings);
+                assert_eq!(s.panel.organ_preset, preset);
+                assert_eq!(c.panel(), preset.organ());
+                for (i, (x, _)) in DIALS.into_iter().enumerate() {
+                    s.overlay_click(at(x, DIAL_Y), b);
+                    assert!(
+                        matches!(s.drag, Some(Drag::OrganDial(d, ..)) if d == organ::Dial::ALL[i])
+                    );
+                    assert!(s.dragging(at(x, DIAL_Y - 100.), b));
+                    s.reset_drag();
+                    assert_eq!(c.panel(), preset.organ());
+                }
+            }
+            s.overlay_click(at(organ::PART_X, INPUT_Y), b);
+            assert_eq!(c.get(FOCUS), 1);
+            s.overlay_click(at(0., organ::MORE_Y), b);
+            assert_eq!(s.organ_detail, Some(organ::Detail::Lower));
+            s.overlay_click(at(203., -40.), b);
+            assert_eq!(c.get(LOWER), 11);
+            s.overlay_click(at(-200., 24.), b);
+            assert_eq!(c.get(29), 0);
+            assert!(s.dragging(at(-200., 150.), b));
+            assert_eq!(c.get(29), 8);
+            s.stop_drag();
+            s.overlay_click(at(112., -91.), b);
+            assert_eq!(s.organ_detail, Some(organ::Detail::Switches));
+            s.overlay_click(at(159., 177.), b);
+            assert_eq!(c.get(START), 1);
+            s.stop_drag();
+            assert_eq!(c.get(START), 0);
+            s.overlay_click(at(-188., XRAY_Y), b);
+            assert!(s.organ_detail.is_none() && s.settings);
+            s.overlay_click(at(XRAY_X, XRAY_Y), b);
+            assert!(s.panel.organ_xray && !s.settings && !s.panel.xray());
+            s.open_settings();
+            s.overlay_click(at(0., organ::MORE_Y), b);
+            s.overlay_click(at(221., XRAY_Y), b);
+            assert!(!s.settings);
+            s.open_settings();
+            assert!(s.organ_detail.is_none());
         }
-        assert_eq!(s.panel.controls.console.panel(), Panel::lush());
     }
 
     #[test]

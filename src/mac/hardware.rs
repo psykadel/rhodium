@@ -711,7 +711,7 @@ pub fn test_callback() {
     MIDI.push(0, &[0xb0, 120, 0]);
     player.render(&mut buf);
     assert!(buf.iter().all(|&v| v == 0.));
-    // Exercise the same real-time routing and crossfade as the Other selector.
+    // Exercise the same real-time routing and crossfade as the Hammond B3 selector.
     // The three parts must play together without affecting piano touch learning.
     console::SELECTED.store(true, Release);
     MIDI.push(0, &[0x90, 60, 91, 0x91, 55, 76, 0x92, 36, 94, 0xb0, 1, 127]);

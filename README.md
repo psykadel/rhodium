@@ -20,22 +20,24 @@ Move the mouse or press a Mac key to reveal the controls. Press **⌘,** for set
 | **1** | Rhodes |
 | **2** | Grand Piano |
 | **3** | Local — return control to your piano |
-| **4** | Other — Hammond B-3 + Leslie 122 |
+| **4** | Hammond B3 |
 
 The Rhodes is ready immediately. Drag the two knobs on the instrument to adjust volume and bass. For the grand, select **Download sounds** once (790 MB). It then works offline.
 
 In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the on-screen keys in either mode. Press **⌘K** to switch cameras.
 
-## Other · Hammond B-3 + Leslie 122
+## Hammond B3 with Leslie 122
 
-Select **Other** to the right of **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** or press **⌘K** to open the speaker cabinet and watch the horn and bass rotor change speed independently.
+Select **Hammond B3** beside **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** in settings or press **⌘K** to open the speaker cabinet and watch the horn and bass rotor change speed independently.
 
 <p align="center">
   <a href="art/screenshots/organ.png"><img src="art/screenshots/organ.png" width="49%" alt="Hammond B-3 in walnut with two manuals, pedalboard and matching Leslie 122"></a>
   <a href="art/screenshots/organ-xray.jpg"><img src="art/screenshots/organ-xray.jpg" width="49%" alt="Hammond B-3 showing the tonewheel pickup, drawbar levels, scanner and open Leslie cabinet"></a>
 </p>
 
-Open [**Organ settings**](art/screenshots/organ-settings.png) (**⌘,**) to choose a sound. A dot marks an edited preset. Select it again to reset all 38 drawbars, both manual registrations, switches, levels, speaker, room and **Play on**. Double-click a drawbar or slider to reset just that control. Rhodium saves the organ separately from the pianos.
+Open [**settings**](art/screenshots/organ-settings.png) with **⌘,** or the icon beside **Local**. Drag **Scanner**, **Percussion**, **Leslie** or **Room** up or down. Hover to see a value. Use **Play on** to choose the upper manual, lower manual or pedals. Open **Drawbars & switches** for the full registrations and hardware switches.
+
+A dot marks an edited preset. Select the preset again to reset both manuals, the pedals, switches, speaker, room and **Play on**. Double-click a drawbar or dial to reset that control. Rhodium saves the organ separately from the pianos.
 
 - **Lush** is the starting sound for a new setup. Upper B pairs `888600000` with C3 chorus, soft fast third-harmonic percussion, a slow Leslie and 38% room. Try upper A♯ for a brighter gospel sound with the 1′ drawbar. The lower manual and pedals stay off the scanner.
 - **Dry** uses `888000000` straight from the console with percussion, chorus, Leslie and room off. Choose **Chorale** or **Tremolo**, press **Space**, or move the half-moon switch to bring the Leslie back in.
@@ -45,15 +47,15 @@ Open [**Organ settings**](art/screenshots/organ-settings.png) (**⌘,**) to choo
 
 We compared the jazz, blues and gospel registrations in [setBfree](https://deb.debian.org/debian/pool/main/s/setbfree/) (`default.pgm` and `popular.pgm`) with the B-3 banks in [Bristol](https://deb.debian.org/debian/pool/main/b/bristol/) (memories 3 and 19). The three full drawbars in `888000000` give the lead its body. Bringing the 4′ up to 6 adds an octave at about half the amplitude of a full drawbar. The upper A♯ bank puts the 1′ at 6 instead, where percussion cannot take its contact.
 
-On the same 20-second performance, the Lush and Dry outputs both measured −16.5 LUFS integrated. Lush leaves space for the attack by using the slower Leslie speed and a short room return. The lower A♯ bank (`008530000`) leaves the low register to the pedals. Select lower B (`838000000`) for left-hand bass.
+Lush leaves space for the attack by using the slower Leslie speed and a short room return. The lower A♯ bank (`008530000`) leaves the low register to the pedals. Select lower B (`838000000`) for left-hand bass.
 
 </details>
 
 - In the normal view, drag the case or background to orbit the model. Double-click the background to resume tracking. While tracking, double-click to pin or release the close-up.
 - Play either 61-key manual or the 25 pedals directly. **Play on** routes the Mac keyboard and MIDI channel 1 to the selected part. Channels 2 and 3 always play the lower manual and pedals. The manuals use MIDI notes 36–96, the pedals 36–60 and the reverse preset keys 24–35.
 - Drag the drawbars on the console or in settings. On each manual, **C** cancels the sound, **C♯** through **A** recall fixed registrations, and **A♯** and **B** select separate sets of nine drawbars. The pedals have their own 16′ and 8′ drawbars.
-- **Percussion** works on upper **B** and takes over its 1′ contact. Choose second or third harmonic, normal or soft level and fast or slow decay. Release every upper key before the next accent. Select V1–V3 or C1–C3 and switch the scanner on separately for Swell and Great.
-- Use **Expression** (CC11) for phrasing, **Soft volume** for a quieter console and **Cabinet volume** to set the Leslie drive. CC1 switches to Tremolo at 64. The organ starts running. If the motor stops, turn on **Run** and hold **Start** for about five seconds.
+- Turning up **Percussion** selects upper **B** and uses its 1′ contact. Choose second or third harmonic, normal or soft level and fast or slow decay. Release every upper key before the next accent. The **Scanner** dial controls the upper manual. In **Switches**, you can share the selected V1–V3 or C1–C3 mode between Swell and Great.
+- The direct and Leslie outputs are calibrated against the matching Rhodes presets. Use the expression pedal (CC11) for phrasing or the console’s Soft switch for quieter playing. CC1 switches to Tremolo at 64. The organ starts running. If the motor stops, turn on **Run** and hold **Start** for about five seconds.
 
 The engine synthesizes 91 shared tonewheels without samples. X-ray shows the pickup and mix signals alongside a magnified tonewheel and vibrato scanner. The wheel moves in slow motion so you can see the teeth pass the pickup. The fixed registrations, scanner circuit and rotor response are approximations. These screenshots use the app’s drawing code with substitute fonts on Linux.
 

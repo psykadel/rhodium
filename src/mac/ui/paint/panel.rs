@@ -100,7 +100,12 @@ thread_local! {
     static KNOB: Knob = unsafe { Knob::new() };
 }
 const GOLD: u32 = 0xe7c68d;
-unsafe fn dial(g: Id, x: f64, amount: u16, label: &str, adjusting: bool) {
+unsafe fn level_dial(g: Id, x: f64, amount: u16, label: &str, adjusting: bool) {
+    let value = adjusting.then(|| format!("{:.0}%", f64::from(amount) / 10.));
+    dial(g, x, amount, label, value);
+}
+
+pub(super) unsafe fn dial(g: Id, x: f64, amount: u16, label: &str, value: Option<String>) {
     let zero = -0.75 * PI;
     let pos = |u: f64, r: f64| {
         let a = zero + u * 1.5 * PI;
@@ -135,8 +140,8 @@ unsafe fn dial(g: Id, x: f64, amount: u16, label: &str, adjusting: bool) {
     }
     line(g, pos(level, 19.), pos(level, 29.), 4.2, 0x101011);
     line(g, pos(level, 19.4), pos(level, 28.9), 2.7, IVORY);
-    if adjusting {
-        text(g, x, 0., &format!("{:.0}%", level * 100.), 13., GOLD, UI);
+    if let Some(value) = value {
+        text(g, x, 0., &value, 13., GOLD, UI);
     } else {
         text(g, x, 0., label, 13., WARM, UI);
     }
@@ -197,6 +202,10 @@ unsafe fn input(g: Id, s: &State) {
     }
 
     line(g, pt(0., 52.), pt(0., 151.), 0.75, 0x383838);
+    if s.page == Page::Organ {
+        b3::parts(g, s);
+        return;
+    }
     let grand = s.page == Page::Grand;
     let enabled = s.panel.connected();
     let automatic = s.panel.automatic_touch(grand);
@@ -309,30 +318,53 @@ pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
         23.,
         &[0x262627, 0x19191a, 0x151516],
     );
-    if s.page == Page::Rhodes {
-        text(g, -178., -144., "Rhodes", 21., WARM, LOGO);
-        cutaway_button(g, s.panel.xray(), over_xray(layout.local(s.cursor)));
-        let levels = s.panel.controls.levels();
-        round(g, rect(-91., -162., 182., 36.), 18., 0x0b0b0b);
+    let detail = if s.page == Page::Organ {
+        s.organ_detail
+    } else {
+        None
+    };
+    if let Some(tab) = detail {
+        b3::detail(g, s, tab, layout.local(s.cursor));
+    } else if matches!(s.page, Page::Rhodes | Page::Organ) {
+        let organ = s.page == Page::Organ;
+        let (title, size, xray, selected, modified) = if organ {
+            let preset = s.panel.organ_preset;
+            (
+                "Hammond B3",
+                18.,
+                s.panel.organ_xray,
+                preset,
+                s.panel.controls.console.panel() != preset.organ(),
+            )
+        } else {
+            let preset = s.panel.preset;
+            (
+                "Rhodes",
+                21.,
+                s.panel.xray(),
+                preset,
+                s.panel.controls.levels() != preset.levels(),
+            )
+        };
+        text(g, -178., XRAY_Y, title, size, WARM, LOGO);
+        cutaway_button(g, xray, over_xray(layout.local(s.cursor)));
+        round(g, rect(-91., XRAY_Y - 18., 182., 36.), 18., 0x0b0b0b);
         for (x, name, preset) in [(-44., "Lush", Preset::Lush), (44., "Dry", Preset::Dry)] {
-            segment(
-                g,
-                x,
-                -144.,
-                88.,
-                name,
-                preset == s.panel.preset,
-                levels != preset.levels(),
-            );
+            segment(g, x, XRAY_Y, 88., name, preset == selected, modified);
         }
-        for (i, (x, name)) in DIALS.iter().enumerate() {
-            dial(
-                g,
-                *x,
-                levels[i],
-                name,
-                matches!(s.drag,Some(Drag::Studio(j,..)) if i==j),
-            );
+        if organ {
+            b3::dials(g, s, layout.local(s.cursor));
+        } else {
+            let levels = s.panel.controls.levels();
+            for (i, (x, name)) in DIALS.iter().enumerate() {
+                level_dial(
+                    g,
+                    *x,
+                    levels[i],
+                    name,
+                    matches!(s.drag,Some(Drag::Studio(j,..)) if i==j),
+                );
+            }
         }
     } else if s.page == Page::Grand {
         text(g, 0., top + 36., "Grand Piano", 18., WARM, UI);
@@ -348,7 +380,7 @@ pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
             segment(g, x, DIAL_Y, ROOM_WIDTH, label, room == choice, false);
         }
         text(g, ROOM_X, 0., "Room", 13., WARM, UI);
-        dial(
+        level_dial(
             g,
             AMBIENCE_X,
             amount,
@@ -358,20 +390,22 @@ pub(super) unsafe fn draw(g: Id, bounds: Rect, s: &State) {
     } else {
         text(g, 0., top + 36., "Input", 16., WARM, UI);
     }
-    if s.page.playable() {
+    if s.page.playable() && detail.is_none() {
         line(g, pt(-223., 23.), pt(223., 23.), 0.75, 0x393939);
     }
     let cy = top + 36.;
     dot(g, 221., cy, 12., 0x383839);
     line(g, pt(217., cy - 4.), pt(225., cy + 4.), 1.35, 0xc3c1bc);
     line(g, pt(217., cy + 4.), pt(225., cy - 4.), 1.35, 0xc3c1bc);
-    input(g, s);
+    if detail.is_none() {
+        input(g, s);
+    }
     if s.page == Page::Rhodes {
         line(g, pt(-223., 170.), pt(223., 170.), 0.75, 0x393939);
         text(g, -25., FEEL_Y, "Automatically Adjust Feel", 13., WARM, UI);
         switch(g, FEEL_SWITCH_X, FEEL_Y, s.panel.replicating());
     }
-    if let Some(message) = s.panel.warning {
+    if let Some(message) = s.panel.warning.filter(|_| detail.is_none()) {
         text(g, 0., 162., message, 11., 0xf4ad88, UI);
     }
     CGContextRestoreGState(g);

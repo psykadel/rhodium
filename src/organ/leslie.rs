@@ -1,6 +1,6 @@
 //! Two independently accelerating radiators. Read each microphone's
 //! retarded pressure from a fractional delay line, not a pitch LFO.
-use super::{sine, Panel, CABINET, DIRECT, FAST};
+use super::{sine, Panel, DIRECT, FAST};
 
 struct Rotor {
     angle: f32,
@@ -92,9 +92,17 @@ impl Leslie {
             (self.drum.angle, self.drum.rpm),
         ]
     }
+    /// Match the Rhodes at the output, after saturation and room. The
+    /// direct path follows Rhodes Dry, the miked cabinet follows Lush.
+    /// Follow the actual crossfade, including during rapid speed changes.
+    pub fn output_trim(&self) -> f32 {
+        const DIRECT_TRIM: f32 = 0.162; // −15.8 dB
+        const ROTARY_TRIM: f32 = 0.27; // −11.4 dB
+        ROTARY_TRIM + self.direct * (DIRECT_TRIM - ROTARY_TRIM)
+    }
     pub fn sample(&mut self, x: f32, panel: &Panel, table: &[f32]) -> [f32; 2] {
         let fast = panel[FAST] != 0;
-        let gain = panel[CABINET] as f32 / 127.;
+
         // The cabinet keeps turning on the direct feed. Crossfade the two
         // outputs without resetting either rotor or delaying new notes.
         let target = panel[DIRECT] as f32;
@@ -104,17 +112,15 @@ impl Leslie {
         } else {
             target.clamp(self.direct - step, self.direct + step)
         };
+        // Fixed preamp drive preserves the voicing of each original path.
+        let gain = f32::from(panel.drive()) / 127.;
         self.gain += (gain - self.gain) * (90. / self.rate);
-        // A closed volume control or a released chord can leave a one-pole
-        // filter running on subnormal values indefinitely on Intel hosts.
-        if self.gain < 1e-12 {
-            self.gain = 0.;
-        }
         let drive = x * self.gain * 1.48;
         // Soft saturation before the passive crossover, shared by both rotors.
         let x = drive / (1. + drive * drive).sqrt();
         self.top += (x - self.top) * self.roll;
         self.low += (self.top - self.low) * self.pole;
+        // Avoid subnormal filter states in the tail of a released chord.
         if self.top.abs() < 1e-16 {
             self.top = 0.;
         }

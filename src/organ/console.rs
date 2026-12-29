@@ -12,7 +12,8 @@ pub const THIRD: usize = 46;
 pub const QUIET: usize = 47;
 pub const EXPRESSION: usize = 48;
 pub const FAST: usize = 49;
-pub const CABINET: usize = 50;
+// Index 50 held the old cabinet volume in Settings-v1. Keep the file layout.
+const LEGACY_VOLUME: usize = 50;
 pub const RUN: usize = 51;
 pub const START: usize = 52;
 pub const FOCUS: usize = 53;
@@ -61,7 +62,8 @@ pub fn limit(i: usize) -> u8 {
         0..38 => 8,
         UPPER | LOWER => 11,
         SCANNER => 5,
-        EXPRESSION | CABINET | ROOM => 127,
+        EXPRESSION | ROOM => 127,
+        LEGACY_VOLUME => 0,
         FOCUS => 2,
         _ => 1,
     }
@@ -112,7 +114,6 @@ impl Panel {
         for i in [SWELL_VIB, PERC, SOFT, THIRD, FAST_DECAY] {
             p.set(i, 1)
         }
-        p.set(CABINET, 94);
         p.set(ROOM, 48);
         p
     }
@@ -124,14 +125,15 @@ impl Panel {
             [b"008600000", b"838000000"],
         );
         p.set(DIRECT, 1);
-        p.set(CABINET, 81);
         p
     }
 
     pub fn set(&mut self, i: usize, v: u8) {
         self.0[i] = v.min(limit(i))
     }
-    pub fn from_values(values: [u8; COUNT]) -> Option<Self> {
+    pub fn from_values(mut values: [u8; COUNT]) -> Option<Self> {
+        // Discard old slider positions, including muted or overdriven settings.
+        values[LEGACY_VOLUME] = 0;
         values
             .iter()
             .enumerate()
@@ -140,6 +142,19 @@ impl Panel {
     }
     pub fn values(&self) -> &[u8; COUNT] {
         &self.0
+    }
+    pub(super) fn drive(&self) -> u8 {
+        if self[DIRECT] != 0 {
+            81
+        } else {
+            94
+        }
+    }
+    /// Keep the old gain slot at its factory setting for older app versions.
+    pub fn saved_values(&self) -> [u8; COUNT] {
+        let mut values = self.0;
+        values[LEGACY_VOLUME] = self.drive();
+        values
     }
     pub fn percussion(&self) -> bool {
         self[UPPER] == 11 && self[PERC] != 0

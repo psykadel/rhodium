@@ -219,11 +219,7 @@ pub(super) unsafe fn overlay(g: Id, b: Rect, s: &State) {
     if s.settings {
         ink(g, 0, 0.54);
         CGContextFillRect(g, b);
-        if s.page == Page::Organ {
-            b3::settings(g, b, s)
-        } else {
-            panel::draw(g, b, s)
-        }
+        panel::draw(g, b, s);
         return;
     }
     let alpha = s.alpha;
