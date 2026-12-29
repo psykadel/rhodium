@@ -3,7 +3,13 @@
 use super::*;
 use std::mem::size_of;
 extern "C" {
+    fn glScissor(x: i32, y: i32, width: i32, height: i32);
+    fn glDepthFunc(func: u32);
+    fn glColorMask(r: u8, g: u8, b: u8, a: u8);
+    fn glFrontFace(winding: u32);
     fn glUniform1i(location: i32, x: i32);
+    fn glUniform1f(location: i32, x: f32);
+    fn glClientActiveTexture(t: u32);
     fn glActiveTexture(t: u32);
     fn glCopyTexSubImage2D(t: u32, level: i32, x: i32, y: i32, sx: i32, sy: i32, w: i32, h: i32);
     fn glNormalPointer(t: u32, stride: i32, ptr: *const c_void);
@@ -28,12 +34,14 @@ unsafe fn lighting() -> Option<u32> {
     varying vec3 normal;
     varying vec4 color;
     varying vec4 finish;
+    varying vec2 ink;
     void main(){
-        gl_Position=gl_ModelViewMatrix*gl_Vertex;
+        gl_Position=ftransform();
         position=gl_Vertex.xyz;
         normal=gl_Normal;
         color=gl_Color;
         finish=gl_MultiTexCoord0;
+        ink=gl_MultiTexCoord1.xy;
     }"#;
     for (kind, src) in [(0x8b31, vertex), (0x8b30, include_str!("studio.frag"))] {
         let shader = glCreateShader(kind);
@@ -52,13 +60,15 @@ unsafe fn lighting() -> Option<u32> {
     }
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, c"shadowMap".as_ptr()), 1);
+    glUniform1i(glGetUniformLocation(program, c"legends".as_ptr()), 2);
     Some(program)
 }
 pub(super) struct Studio {
     ctx: Context,
     eye: i32,
     program: u32,
-    shadows: i32,
+    view: i32,
+    drum: i32,
     opened: Option<bool>,
 }
 impl Studio {
@@ -68,14 +78,18 @@ impl Studio {
             let _prev = ctx.enter()?;
             let program = lighting()?;
             let eye = glGetUniformLocation(program, c"eye".as_ptr());
-            let shadows = glGetUniformLocation(program, c"shadows".as_ptr());
+            let view = glGetUniformLocation(program, c"view".as_ptr());
+            let drum = glGetUniformLocation(program, c"azimuth".as_ptr());
             glActiveTexture(0x84c1);
             let mut map = 0;
             glGenTextures(1, &mut map);
             glBindTexture(TEX, map);
             for k in [0x2800, 0x2801] {
-                glTexParameteri(TEX, k, 0x2600)
+                glTexParameteri(TEX, k, 0x2601)
             }
+            // LINEAR + COMPARE_R_TO_TEXTURE yields four filtered depth
+            // comparisons for each sample taken by shadow2D.
+            glTexParameteri(TEX, 0x884c, 0x884e);
             glTexImage2D(
                 TEX,
                 0,
@@ -89,6 +103,9 @@ impl Studio {
             );
             glActiveTexture(0x84c0);
             glEnable(0x0b71);
+            // The camera projects into top-down image rows. This reverses
+            // winding compared to the light's conventional depth projection.
+            glEnable(0x0b44);
             glViewport(0, 0, WIDTH as i32, HEIGHT as i32);
             let mut tex = 0;
             glGenTextures(1, &mut tex);
@@ -106,8 +123,40 @@ impl Studio {
                 })
                 .collect();
             glTexImage2D(TEX, 0, 0x8058, 256, 256, 0, BGRA, REV, noise.as_ptr());
-            let mut buffers = [0; 2];
-            glGenBuffers(2, buffers.as_mut_ptr());
+            let print = legends::rasterize(model);
+            glActiveTexture(0x84c2);
+            glGenTextures(1, &mut tex);
+            glBindTexture(TEX, tex);
+            glTexParameteri(TEX, 0x2800, 0x2601);
+            glTexParameteri(TEX, 0x2801, 0x2703);
+            glTexParameteri(TEX, 0x8191, 1); // GENERATE_MIPMAP in the GL 2.1 context
+            glTexImage2D(
+                TEX,
+                0,
+                0x8040,
+                legends::WIDTH as i32,
+                legends::HEIGHT as i32,
+                0,
+                0x1909,
+                0x1401,
+                print.coverage.as_ptr().cast(),
+            );
+            glActiveTexture(0x84c0);
+            let mut buffers = [0; 3];
+            glGenBuffers(3, buffers.as_mut_ptr());
+            // The printed numbers travel with the rest of the drawbar.
+            // Their texture coordinates are immutable.
+            glBindBuffer(ARRAY, buffers[2]);
+            glBufferData(
+                ARRAY,
+                std::mem::size_of_val(&print.uv[..]) as isize,
+                print.uv.as_ptr().cast(),
+                0x88e4,
+            );
+            glClientActiveTexture(0x84c1);
+            glEnableClientState(0x8078);
+            glTexCoordPointer(2, 0x1406, 0, null());
+            glClientActiveTexture(0x84c0);
             glBindBuffer(ARRAY, buffers[0]);
             glBufferData(
                 ARRAY,
@@ -118,8 +167,8 @@ impl Studio {
             glBindBuffer(INDEX, buffers[1]);
             glBufferData(
                 INDEX,
-                std::mem::size_of_val(&model.indices[..]) as isize,
-                model.indices.as_ptr().cast(),
+                std::mem::size_of_val(&print.indices[..]) as isize,
+                print.indices.as_ptr().cast(),
                 0x88e4,
             );
             for s in [0x8074, 0x8075, 0x8076, 0x8078] {
@@ -148,48 +197,85 @@ impl Studio {
                 ctx,
                 eye,
                 program,
-                shadows,
+                view,
+                drum,
                 opened: None,
             })
         }
     }
     pub(super) fn draw(
         &mut self,
-        model: &mut Model,
+        model: &Model,
         views: &[(Lens, Range<usize>)],
         pixels: &mut [u32],
+        rows: Range<usize>,
     ) -> bool {
         unsafe {
             let Some(_prev) = self.ctx.enter() else {
                 return false;
             };
-            let dirty = !model.dirty.is_empty();
-            if dirty {
-                let slice = &model.posed[model.dirty.clone()];
+            model.changes(|points| {
+                let slice = &model.posed[points.clone()];
                 glBufferSubData(
                     ARRAY,
-                    (model.dirty.start * size_of::<Surface>()) as isize,
+                    (points.start * size_of::<Surface>()) as isize,
                     std::mem::size_of_val(slice) as isize,
                     slice.as_ptr().cast(),
                 );
-                model.dirty = Range {
-                    start: model.posed.len(),
-                    end: 0,
-                };
-            }
-            // Parallel studio key light. Reuse the target depth attachment
-            // for the shadow pass, and keep the map during camera-only moves.
+            });
+            // The key light falls on the exterior. The rotors and shaft
+            // turn under solid shelves. Leave those out of the light pass
+            // so a turning scanner or a new pickup glow can reuse the map.
             let opened = !views[1].1.is_empty();
-            if dirty || self.opened != Some(opened) {
+            if model.dirty[..COVER].contains(&true) || self.opened != Some(opened) {
                 self.opened = Some(opened);
                 glUseProgram(0);
-                glClear(0x4100);
+                glFrontFace(0x0901);
+                glColorMask(0, 0, 0, 0);
+                glClear(0x0100);
                 let shadow = [
                     0.68, 0., 0., 0., 0., 1.05, 0., 0., 0.2584, 0.546, -1.65, 0., -0.36, -0.29,
                     0.86, 1.,
                 ];
                 glLoadMatrixf(shadow.as_ptr());
-                for (_, indices) in &views[..2] {
+                glDrawElements(4, views[0].1.len() as i32, 0x1405, null());
+                glColorMask(1, 1, 1, 1);
+                glActiveTexture(0x84c1);
+                glCopyTexSubImage2D(TEX, 0, 0, 0, 0, 0, WIDTH as i32, HEIGHT as i32);
+                glActiveTexture(0x84c0);
+                glFrontFace(0x0900);
+            }
+            // Clip only the camera passes. Offscreen parts can still cast
+            // shadows into the visible area.
+            let clipped = rows.len() != HEIGHT;
+            if clipped {
+                glEnable(0x0c11);
+                glScissor(0, rows.start as i32, WIDTH as i32, rows.len() as i32);
+            }
+            glClear(0x4100);
+            // Resolve the dense layers behind the keys, drawbars and
+            // louvers before running the material shader. ftransform()
+            // matches the fixed-function transform used by the depth pass.
+            for shade in [false, true] {
+                let write = u8::from(shade);
+                glColorMask(write, write, write, write);
+                glUseProgram(if shade { self.program } else { 0 });
+                if shade {
+                    glDepthFunc(0x0202);
+                }
+                for (i, (lens, indices)) in views.iter().enumerate() {
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    if shade {
+                        glUniform1i(self.view, i as i32);
+                        if i == 1 {
+                            glUniform1f(self.drum, model.parts[COVER + 2].value);
+                        }
+                        let [x, y, z] = lens.eye;
+                        glUniform3f(self.eye, x, y, z);
+                    }
+                    glLoadMatrixf(lens.camera.matrix(1.).as_ptr());
                     glDrawElements(
                         4,
                         indices.len() as i32,
@@ -197,84 +283,22 @@ impl Studio {
                         (indices.start * 4) as *const c_void,
                     );
                 }
-                glActiveTexture(0x84c1);
-                glCopyTexSubImage2D(TEX, 0, 0, 0, 0, 0, WIDTH as i32, HEIGHT as i32);
-                glActiveTexture(0x84c0);
-                glUseProgram(self.program);
             }
-            glClear(0x4100);
-            for (i, (lens, indices)) in views.iter().enumerate() {
-                glUniform1i(self.shadows, i32::from(i < 2));
-                if indices.is_empty() {
-                    continue;
-                }
-                let [x, y, z] = lens.eye;
-                glUniform3f(self.eye, x, y, z);
-                glLoadMatrixf(lens.camera.matrix(1.).as_ptr());
-                glDrawElements(
-                    4,
-                    indices.len() as i32,
-                    0x1405,
-                    (indices.start * 4) as *const c_void,
-                );
+            glDepthFunc(0x0201);
+            if clipped {
+                glDisable(0x0c11);
             }
+            let visible = &mut pixels[rows.start * WIDTH..rows.end * WIDTH];
             glReadPixels(
                 0,
-                0,
+                rows.start as i32,
                 WIDTH as i32,
-                HEIGHT as i32,
+                rows.len() as i32,
                 BGRA,
                 REV,
-                pixels.as_mut_ptr(),
+                visible.as_mut_ptr(),
             );
             glGetError() == 0
-        }
-    }
-}
-
-pub(super) fn software(
-    model: &Model,
-    views: &[(Lens, Range<usize>)],
-    pixels: &mut [u32],
-    depth: &mut [f32],
-) {
-    pixels.fill(0xff000000);
-    depth.fill(0.);
-    for (lens, range) in views {
-        for tri in model.indices[range.clone()].as_chunks::<3>().0 {
-            let corners = [tri[0], tri[1], tri[2]].map(|k| model.posed[k as usize]);
-            let screen = corners.map(|p| {
-                let [x, y, z] = lens.camera.screen(p.xyz);
-                [x * WIDTH as f32 / X as f32, y * HEIGHT as f32 / Y as f32, z]
-            });
-            if screen.iter().any(|p| p[2] <= 0.) {
-                continue;
-            }
-            let colors = corners.map(|p| {
-                let strength =
-                    p.color[3] * (0.58 + 0.53 * dot(p.normal, [-0.36, -0.65, 0.67]).max(0.));
-                let accent = if p.finish[3] < 0. {
-                    [0., 0.36, 0.45]
-                } else {
-                    [0.53, 0.26, 0.]
-                };
-                std::array::from_fn::<_, 3, _>(|i| {
-                    255. * (p.color[i] * strength + accent[i] * p.finish[3].abs())
-                })
-            });
-            raster(&screen, &[[0, 1, 2]], |index, z, _, w| {
-                let (x, y) = (index % X, index / X);
-                if x >= WIDTH || y >= HEIGHT {
-                    return;
-                }
-                let j = y * WIDTH + x;
-                if z <= depth[j] {
-                    return;
-                }
-                depth[j] = z;
-                let c = |k: usize| (dot(colors.map(|p| p[k]), w) / z).clamp(0., 255.) as u32;
-                pixels[j] = 0xff000000 | c(0) << 16 | c(1) << 8 | c(2);
-            });
         }
     }
 }

@@ -27,32 +27,34 @@ pub const PRESETS: [&str; 12] = [
     "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
 ];
 pub const MODES: [&str; 6] = ["V1", "V2", "V3", "C1", "C2", "C3"];
-// Representative fixed contact-board registrations. The two rightmost
-// reverse keys on each manual instead route to the live drawbar banks.
-const FIXED: [[&[u8; 9]; 10]; 2] = [
+// The back of a console has a patch panel for the nine fixed voices on
+// each manual. Use the A-102 standard wiring as a reference (see the
+// Hammond report). C cancels and the two rightmost keys select live banks.
+type Registration = (&'static str, &'static [u8; 9]);
+const FIXED: [[Registration; 10]; 2] = [
     [
-        b"000000000",
-        b"005320000",
-        b"004432000",
-        b"005432000",
-        b"004544222",
-        b"005403000",
-        b"004675300",
-        b"005644320",
-        b"006876325",
-        b"327645222",
+        ("Cancel", b"000000000"),
+        ("Stopped Flute", b"005320000"),
+        ("Dulciana", b"004432000"),
+        ("French Horn", b"008740000"),
+        ("Salicional", b"004544222"),
+        ("Flutes 8′ and 4′", b"005403000"),
+        ("Oboe Horn", b"004675300"),
+        ("Swell Diapason", b"005644320"),
+        ("Trumpet", b"006876540"),
+        ("Full Swell", b"327645222"),
     ],
     [
-        b"000000000",
-        b"004545440",
-        b"004432000",
-        b"004440000",
-        b"004540000",
-        b"005322000",
-        b"006543210",
-        b"004544000",
-        b"006655440",
-        b"008888888",
+        ("Cancel", b"000000000"),
+        ("Cello", b"004545440"),
+        ("Flute and String", b"004432220"),
+        ("Clarinet", b"007373430"),
+        ("Salicional", b"004544222"),
+        ("Great without reeds", b"006644322"),
+        ("Open Diapason", b"005642200"),
+        ("Full Great", b"006845433"),
+        ("Tibia Clausa", b"008030000"),
+        ("Full Great with 16′", b"427866244"),
     ],
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,8 +98,8 @@ impl Panel {
         p.0[18..20].copy_from_slice(&pedals);
         p.set(UPPER, 11);
         p.set(LOWER, 10);
-        // Keep the selector at C3 when bypassed. Switching the depth of a
-        // live delay line while its last samples drain can click.
+        // Leave the selector at C3 when bypassed so re-engaging
+        // vibrato always starts from the same registration.
         p.set(SCANNER, 5);
         p.set(EXPRESSION, 104);
         p.set(RUN, 1);
@@ -143,21 +145,22 @@ impl Panel {
     pub fn values(&self) -> &[u8; COUNT] {
         &self.0
     }
-    pub(super) fn drive(&self) -> u8 {
-        if self[DIRECT] != 0 {
-            81
-        } else {
-            94
-        }
-    }
     /// Keep the old gain slot at its factory setting for older app versions.
     pub fn saved_values(&self) -> [u8; COUNT] {
         let mut values = self.0;
-        values[LEGACY_VOLUME] = self.drive();
+        values[LEGACY_VOLUME] = if self[DIRECT] != 0 { 81 } else { 94 };
         values
     }
     pub fn percussion(&self) -> bool {
         self[UPPER] == 11 && self[PERC] != 0
+    }
+    /// The selected reverse key's voice, including Cancel. The two
+    /// adjustable banks and the pedals have no fixed registration.
+    pub fn fixed_voice(&self, manual: usize) -> Option<&'static str> {
+        FIXED
+            .get(manual)?
+            .get(usize::from(self[UPPER + manual]))
+            .map(|r| r.0)
     }
     pub fn bars(&self, manual: usize) -> [u8; 9] {
         if manual == 2 {
@@ -165,7 +168,7 @@ impl Panel {
         }
         let p = self[UPPER + manual];
         if p < 10 {
-            return FIXED[manual][p as usize].map(|digit| digit - b'0');
+            return FIXED[manual][p as usize].1.map(|digit| digit - b'0');
         }
         let start = bank(manual, p == 11);
         let mut bars: [u8; 9] = self.0[start..start + 9].try_into().unwrap();

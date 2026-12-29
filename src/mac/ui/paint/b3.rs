@@ -71,16 +71,22 @@ pub(in crate::mac::ui) unsafe fn draw_organ(g: Id, b: Rect, s: &mut State) {
     let Some(rig) = s.console_rig.as_mut() else {
         return;
     };
-    rig.draw(g, b);
-    CGContextSaveGState(g);
-    let (o, z) = layout::fit(b);
-    CGContextTranslateCTM(g, o.x, o.y);
-    CGContextScaleCTM(g, z, z);
     let p = s.panel.controls.console.panel();
     let m = s.panel.controls.console.motion();
+    rig.layout(b, s.panel.organ_xray, p, m);
+    rig.draw(g, b);
     if s.panel.organ_xray {
-        cutaway::draw(g, p, m, rig)
+        CGContextSaveGState(g);
+        let (o, z) = rig.fit(b);
+        CGContextTranslateCTM(g, o.x, o.y);
+        CGContextScaleCTM(g, z, z);
+        cutaway::draw(g, p, m, rig);
+        CGContextRestoreGState(g);
     }
+    // Feedback belongs to the window. Scaling it with the idle camera
+    // makes the motor instructions less than five points high at minimum size.
+    let x = b.s.w * 0.5;
+    let y = b.s.h - 24.;
     if let Some(Drag::Console(i, ..)) = s.drag {
         let label = if i == EXPRESSION {
             format!("Expression    {}%", (p[i] as u16 * 100 + 63) / 127)
@@ -95,21 +101,19 @@ pub(in crate::mac::ui) unsafe fn draw_organ(g: Id, b: Rect, s: &mut State) {
             };
             format!("{bank}    ·    {}    ·    {} / 8", FEET[j], p[i])
         };
-        round(g, centered(560., 614., 252., 32.), 15., 0x181718);
-        text(g, 560., 614., &label, 14., GOLD, UI);
-    }
-    if !s.settings && (p[RUN] == 0 || m.speed < 0.82 && s.session.is_some()) {
-        let msg = if p[RUN] == 0 {
-            "Run is off"
+        round(g, centered(x, y, 232., 30.), 15., 0x181718);
+        text(g, x, y, &label, 14., GOLD, UI);
+    } else if !s.settings && (p[RUN] == 0 || m.speed < CAPTURE_SPEED && s.session.is_some()) {
+        let (msg, width) = if p[RUN] == 0 {
+            ("Run is off", 126.)
         } else if p[START] != 0 {
-            "Starting…"
+            ("Starting…", 126.)
         } else {
-            "Hold Start on the console"
+            ("Hold Start on the console", 212.)
         };
-        round(g, centered(382., 367., 216., 28.), 12., 0x231b16);
-        text(g, 382., 367., msg, 13., GOLD, UI)
+        round(g, centered(x, y, width, 28.), 14., 0x231b16);
+        text(g, x, y, msg, 13., GOLD, UI)
     }
-    CGContextRestoreGState(g);
 }
 
 pub(super) unsafe fn dials(g: Id, s: &State, cursor: Point) {
@@ -199,7 +203,6 @@ pub(super) unsafe fn detail(g: Id, s: &State, detail: Detail, cursor: Point) {
             );
         }
     } else {
-        let bank = p[UPPER + detail as usize];
         line(g, pt(137., -3.), pt(137., 154.), 0.75, 0x393939);
         layout::bars(detail, p, |r, i, v, enabled| {
             CGContextSaveGState(g);
@@ -210,12 +213,16 @@ pub(super) unsafe fn detail(g: Id, s: &State, detail: Detail, cursor: Point) {
             CGContextRestoreGState(g);
         });
         text(g, 182., 175., "Pedals", 12., MUTED, UI);
+        let voice;
         text(
             g,
             -44.,
             175.,
-            if bank < 10 {
-                "Select A♯ or B to edit the drawbars"
+            if p[UPPER + detail as usize] == 0 {
+                "Manual off   ·   Choose a preset to play"
+            } else if let Some(name) = p.fixed_voice(detail as usize) {
+                voice = format!("{name}   ·   Edit on A♯ or B");
+                &voice
             } else if detail == Detail::Upper && p.percussion() {
                 "Percussion uses the 1′ contact"
             } else {

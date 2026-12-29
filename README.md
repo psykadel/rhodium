@@ -28,7 +28,7 @@ In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the
 
 ## Hammond B3 with Leslie 122
 
-Select **Hammond B3** beside **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** in settings or press **⌘K** to open the speaker cabinet and watch the horn and bass rotor change speed independently.
+Select **Hammond B3** beside **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** in settings or press **⌘K** to open the speaker cabinet. Switch speeds while holding a chord and watch the treble horn accelerate ahead of the heavier bass rotor.
 
 <p align="center">
   <a href="art/screenshots/organ.png"><img src="art/screenshots/organ.png" width="49%" alt="Hammond B-3 in walnut with two manuals, pedalboard and matching Leslie 122"></a>
@@ -52,14 +52,19 @@ Lush leaves space for the attack by using the slower Leslie speed and a short ro
 </details>
 
 - In the normal view, drag the case or background to orbit the model. Double-click the background to resume tracking. While tracking, double-click to pin or release the close-up.
-- Play either 61-key manual or the 25 pedals directly. **Play on** routes the Mac keyboard and MIDI channel 1 to the selected part. Channels 2 and 3 always play the lower manual and pedals. The manuals use MIDI notes 36–96, the pedals 36–60 and the reverse preset keys 24–35.
-- Drag the drawbars on the console or in settings. On each manual, **C** cancels the sound, **C♯** through **A** recall fixed registrations, and **A♯** and **B** select separate sets of nine drawbars. The pedals have their own 16′ and 8′ drawbars.
-- Turning up **Percussion** selects upper **B** and uses its 1′ contact. Choose second or third harmonic, normal or soft level and fast or slow decay. Release every upper key before the next accent. The **Scanner** dial controls the upper manual. In **Switches**, you can share the selected V1–V3 or C1–C3 mode between Swell and Great.
-- The direct and Leslie outputs are calibrated against the matching Rhodes presets. Use the expression pedal (CC11) for phrasing or the console’s Soft switch for quieter playing. CC1 switches to Tremolo at 64. The organ starts running. If the motor stops, turn on **Run** and hold **Start** for about five seconds.
+- Rhodium extends both B-3 manuals to **88 playable keys** each, from A0 to C8 (MIDI 21–108). Play any of them by MIDI or click the 3D keys. The twelve reverse-color keys at the left of each manual are separate preset controls. Bass notes leave your registration intact.
+- **Play on** routes the Mac keyboard and MIDI channel 1 to the selected part. Channels 2 and 3 always play the lower manual and pedals. The pedal part accepts all 88 MIDI notes. Outside the 25 physical pedals (C2–C4), the model moves the nearest matching pedal by octave while the audio and X-ray label follow the note you played. Below C2, electronic dividers keep the 16′ pedal sound an octave below the 8′ sound.
+- Drag the drawbars on the console or in settings. On each manual, **C** cancels the sound, **C♯** through **A** recall [fixed registrations](validation/HAMMOND.md#reverse-keys), and **A♯** and **B** select separate sets of nine drawbars. The pedals have their own 16′ and 8′ drawbars.
+- Turning up **Percussion** selects upper **B** and uses its 1′ contact. Choose second or third harmonic, normal or soft level and fast or slow decay. Release every upper key before the next accent. A short gap gives a lighter accent as the circuit recharges. The **Scanner** dial controls the upper manual. In **Switches**, you can share the selected V1–V3 or C1–C3 mode between Swell and Great.
+- The direct and Leslie outputs are calibrated against the matching Rhodes presets. Use the expression pedal (CC11) for phrasing or the console’s Soft switch for quieter playing. CC1 switches to Tremolo at 64. For a pitch dip, hold a chord and flick **Run** off and back on. If the wheels stop, turn on **Run** and hold **Start** for about five seconds.
 
-The engine synthesizes 91 shared tonewheels without samples. X-ray shows the pickup and mix signals alongside a magnified tonewheel and vibrato scanner. The wheel moves in slow motion so you can see the teeth pass the pickup. The fixed registrations, scanner circuit and rotor response are approximations. These screenshots use the app’s drawing code with substitute fonts on Linux.
+In X-ray, play a note and move a drawbar. The pickup rack lights up **gold** for the upper manual and pedals, **blue** for the lower manual. Several keys can share a pickup. The magnified 8′ wheel turns in slow motion so you can see its teeth pass the magnet. Play across octaves to see the tooth count change. The traces show the pickup signal and the mix.
 
-The [editable Blender scene](art/Hammond%20B-3.blend) has camera markers for the full instrument (frame 1), manuals (46) and open cabinet (91). To rebuild the scene and the articulated mesh in `assets/organ.r3d`, run `blender -b -t 4 -P art/organ.py` from the repository root with Blender 4.3.
+Try **Dry** and play the same key gently, then quickly. Nine contacts under the key connect to the spinning tonewheels at slightly different times. Your touch changes the click at the start of the note. Use the expression pedal to change the level as you hold it.
+
+The engine synthesizes 91 shared tonewheels without samples. It models the pickup coils, vibrato scanner, tube amplifiers and the sound traveling from each rotor to the microphones. The [Hammond report](validation/HAMMOND.md) explains the approximations and includes listening checks. These screenshots use the app’s drawing code with substitute fonts on Linux.
+
+The [editable Blender scene](art/Hammond%20B-3.blend) has camera markers for the full instrument (frame 1), manuals (46) and open cabinet (91). Five more cameras inspect the tonewheel, pickup rack, scanner, horn and bass rotor. To rebuild the scene and the articulated mesh in `assets/organ.r3d`, run `blender -b -t 4 -P art/organ.py` from the repository root with Blender 4.3.
 
 ## Rhodes X-ray
 
@@ -91,16 +96,19 @@ On an Apple Silicon Mac running macOS 13 or later, install Rust and Xcode Comman
 
 ## Test
 
-With Rust on macOS or Linux, run the engine tests and time a 105-strike Rhodes performance through Lush at 48 kHz with 64-frame buffers. Neither command opens an audio device.
+With Rust on macOS or Linux, run the tests, time a 105-strike Rhodes performance and measure the Hammond at 48 kHz with 64-frame buffers. These commands run without an audio device.
 
 ```sh
 cargo test --release --lib
 cargo run --release --bin lab -- live 48000 64 score
+cargo run --release --bin lab -- hammond 48000 64
 ```
 
-On macOS, `cargo run --release --bin rhodium -- --self-test` also checks MIDI routing and switching between the Rhodes and organ without opening an audio device.
+Run `cargo run --release --bin lab -- hammond listen` to render nine stereo WAV files in `target/hammond/`. Start with `leslie.wav` to hear the two rotors change speed, then compare the same passage in `dry.wav` and `lush.wav`.
 
-See [Rhodes regulation and playback checks](validation/REGULATION.md) for level-matched previews, comparisons with recorded notes and the limits of the timing tests.
+On macOS, `cargo run --release --bin rhodium -- --self-test` checks MIDI routing and switching between the Rhodes and organ without opening an audio device. It plays all 88 keys on each Hammond part in Dry and Lush, verifies the sound and X-ray key state, and reports the time to process 64 frames.
+
+The [Rhodes report](validation/REGULATION.md) covers regulation, level-matched previews, comparisons with recorded notes and timing.
 
 ## License
 

@@ -4,11 +4,6 @@ use super::*;
 use console::Console;
 use rhodium::organ::{SOFT, *};
 
-pub(super) fn fit(b: Rect) -> (Point, f64) {
-    let z = (b.s.w / W).min(b.s.h / H);
-    (pt((b.s.w - W * z) / 2., (b.s.h - H * z) / 2.), z)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Dial {
     Scanner,
@@ -241,14 +236,12 @@ impl State {
             self.scan()
         }
     }
-    pub(super) fn organ_point(&self, p: Point, b: Rect) -> Point {
-        let (o, z) = fit(b);
-        pt((p.x - o.x) / z, (p.y - o.y) / z)
-    }
     pub(super) fn organ_press(&mut self, p: Point, b: Rect, down: bool) {
-        let point = self.organ_point(p, b);
-        let hit = self.console_rig.as_ref().and_then(|rig| rig.pick(point));
-        if let Some(stage::Hit::Key(m, n @ 36..)) = hit {
+        let hit = self
+            .console_rig
+            .as_ref()
+            .and_then(|rig| rig.pick(rig.to_stage(p, b)));
+        if let Some(stage::Hit::Key(m, n @ LOW..)) = hit {
             if down || self.key.is_some() {
                 self.press_on(m as u8, n)
             }
@@ -260,7 +253,7 @@ impl State {
         }
         let c = &self.panel.controls.console;
         match hit {
-            Some(stage::Hit::Key(m, n)) => c.set(UPPER + m, n - 24),
+            Some(stage::Hit::Key(m, n)) => c.set(UPPER + m, n),
             Some(stage::Hit::Control(i @ (0..38 | EXPRESSION))) => {
                 self.drag = Some(Drag::Console(i, p.y, c.get(i)))
             }

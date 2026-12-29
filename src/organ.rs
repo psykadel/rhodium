@@ -1,56 +1,42 @@
 //! A shared synchronous tonewheel generator, two manuals, pedal clavier,
 //! scanner, percussion bus and a two-speed rotating speaker. No samples,
 //! locks or allocation on the note or render paths.
+mod amplifier;
 mod console;
+mod contacts;
+mod filter;
+mod generator;
 mod leslie;
+mod motor;
+mod percussion;
+mod scanner;
 use crate::studio::{Ambience, Room};
+use crate::{HIGH, LOW};
+use amplifier::Amplifier;
 pub use console::*;
+use contacts::Contacts;
+use generator::Generator;
+pub use generator::{frequency, pickup, wheel, TEETH, WHEELS};
 use leslie::Leslie;
+use motor::Motor;
+pub use motor::CAPTURE_SPEED;
+use percussion::Percussion;
+use scanner::Scanner;
+pub use scanner::SCANNER_HZ;
 use std::f32::consts::TAU;
 
-const WHEELS: usize = 91;
 const TABLE: usize = 4096;
-const OFFSETS: [i32; 9] = [-12, 7, 0, 12, 19, 24, 28, 31, 36];
-// Approximate synchronous drive ratios. 20 shaft rotations per second,
-// starting with two-tooth wheels. A4 is exactly 440 Hz.
-const GEARS: [(u8, u8); 12] = [
-    (85, 104),
-    (71, 82),
-    (67, 73),
-    (105, 108),
-    (103, 100),
-    (84, 77),
-    (74, 64),
-    (98, 80),
-    (96, 74),
-    (88, 64),
-    (67, 46),
-    (108, 70),
-];
-pub fn frequency(i: usize) -> f32 {
-    let (a, b) = GEARS[i % 12];
-    40. * (a as f32 / b as f32) * (1 << (i / 12)) as f32
+type Table = [f32; TABLE + 1];
+fn sine_table() -> Box<Table> {
+    Box::new(std::array::from_fn(|i| {
+        (i as f32 * TAU / TABLE as f32).sin()
+    }))
 }
-/// MIDI C2..C7 on manuals, C2..C4 on pedals. The lowest octave
-/// of tonewheels is reserved for the pedalboard.
-pub fn wheel(manual: usize, note: u8, bar: usize) -> usize {
-    let mut index = note as i32 - 24 + OFFSETS[bar];
-    while index < if manual == 2 { 0 } else { 12 } {
-        index += 12
-    }
-    while index >= WHEELS as i32 {
-        index -= 12
-    }
-    index as usize
-}
-fn sine(table: &[f32], turn: f32) -> f32 {
-    let p = turn * TABLE as f32;
-    let i = p as usize & (TABLE - 1);
-    table[i] + (table[i + 1] - table[i]) * p.fract()
-}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Motion {
-    pub held: [u64; 3],
+    /// MIDI keys held on each part, with bit zero at A0.
+    pub held: [u128; 3],
     pub last: (usize, u8),
     pub rotors: [(f32, f32); 2],
     pub shaft: f32,
@@ -63,75 +49,61 @@ pub struct Motion {
 pub struct Organ {
     rate: f32,
     panel: Panel,
-    held: [u64; 3],
+    held: [u128; 3],
     last: (usize, u8),
-    table: Box<[f32]>,
-    phases: [u32; WHEELS],
-    step: [f32; WHEELS],
-    target: [[f32; 3]; WHEELS],
-    mix: [[f32; 3]; WHEELS],
-    contact: [f32; WHEELS],
-    perc_env: f32,
-    decay: [f32; 2],
-    gate: f32,
-    speed: f32,
-    expression: f32,
-    shaft: f32,
-    scanner: f32,
-    delay: [f32; 2048],
-    head: usize,
+    table: Box<Table>,
+    generator: Generator,
+    contacts: Contacts,
+    percussion: Percussion,
+    amplifier: Amplifier,
+    motor: Motor,
+    scanner: Scanner,
     cabinet: Leslie,
     room: Ambience,
-    rewire_samples: usize,
-    perc_release: f32,
     traces: [[f32; 32]; 2],
     scope_index: usize,
     scope_clock: f32,
-    bass: f32,
-    bass_pole: f32,
+    scope_rate: f32,
+}
+// About two cycles across the X-ray trace. A fixed 8 kHz scope aliases
+// the top C and barely sees any motion in the bottom octave.
+fn scope_rate(manual: usize, note: u8, rate: f32) -> f32 {
+    (18. * frequency(wheel(manual, note, 2)))
+        .max(800.)
+        .min(rate)
 }
 fn room_level(panel: Panel) -> u16 {
     ((panel[ROOM] as u32 * 1000 + 63) / 127) as u16
 }
 impl Organ {
     pub fn new(rate: f64) -> Self {
+        Self::with_panel(rate, Panel::default())
+    }
+    /// A console restored with RUN off has already stopped. Opening
+    /// an audio device should not replay its shutdown.
+    pub fn with_panel(rate: f64, panel: Panel) -> Self {
         let rate = rate as f32;
-        let panel = Panel::default();
+        let table = sine_table();
         let mut room = Ambience::new(rate as f64);
         room.set(Room::Recital, room_level(panel));
         Self {
             room,
-            rewire_samples: 0,
-            perc_release: 0.,
             rate,
             panel,
             held: [0; 3],
             last: (0, 60),
-            table: (0..=TABLE)
-                .map(|i| (i as f32 * TAU / TABLE as f32).sin())
-                .collect(),
-            phases: std::array::from_fn(|i| (i as u32).wrapping_mul(2654435761)),
-            step: std::array::from_fn(|i| frequency(i) / rate * 4294967296.),
-            target: [[0.; 3]; WHEELS],
-            mix: [[0.; 3]; WHEELS],
-            contact: std::array::from_fn(|i| {
-                1. - (-1. / (rate * (0.00007 + 0.000042 * (i % 9) as f32))).exp()
-            }),
-            perc_env: 0.,
-            decay: [(-1. / (rate * 0.72)).exp(), (-1. / (rate * 0.185)).exp()],
-            gate: 1. / (rate * 0.005),
-            speed: 1.,
-            expression: 0.,
-            shaft: 0.,
-            scanner: 0.,
-            delay: [0.; 2048],
-            head: 0,
+            generator: Generator::new(rate, &table),
+            table,
+            contacts: Contacts::new(rate, panel),
+            percussion: Percussion::new(rate),
+            amplifier: Amplifier::new(rate, panel),
+            motor: Motor::new(rate, panel[RUN] != 0),
+            scanner: Scanner::new(rate, panel[SCANNER]),
             cabinet: Leslie::new(rate),
             traces: [[0.; 32]; 2],
             scope_index: 0,
             scope_clock: 0.,
-            bass: 0.,
-            bass_pole: 1. - (-TAU * 380. / rate).exp(),
+            scope_rate: scope_rate(0, 60, rate),
         }
     }
     pub fn motion(&self) -> Motion {
@@ -139,10 +111,12 @@ impl Organ {
             held: self.held,
             last: self.last,
             rotors: self.cabinet.position(),
-            shaft: self.shaft,
-            scanner: self.scanner,
-            speed: self.speed,
-            percussion: self.perc_env,
+            shaft: self.motor.shaft(),
+            scanner: self.scanner.position(),
+            speed: self.motor.speed(),
+            percussion: self
+                .percussion
+                .level(self.panel.percussion() && self.held[0] != 0),
             traces: std::array::from_fn(|j| {
                 std::array::from_fn(|i| self.traces[j][(self.scope_index + i) & 31])
             }),
@@ -158,196 +132,87 @@ impl Organ {
                 .iter()
                 .any(|&i| self.panel[i] != p[i]);
         self.room.set(Room::Recital, room_level(p));
-        if self.panel.percussion() && !p.percussion() {
-            // Let the old percussion bus fade with its contacts.
-            self.perc_release = self.percussion_level();
-            self.perc_env = 0.;
+        if !self.panel.percussion()
+            && p.percussion()
+            && (self.held[0] != 0 || self.contacts.triggered())
+        {
+            self.percussion.inhibit();
         }
+        self.amplifier.configure(p);
+        self.scanner.select(p[SCANNER]);
         self.panel = p;
         if rewire {
-            self.wire();
-            if self.held != [0; 3] {
-                self.rewire_samples = (self.rate * 0.012) as usize;
-            }
+            self.contacts.register(p);
         }
     }
     pub fn clear(&mut self) {
         self.held = [0; 3];
-        self.target.fill([0.; 3]);
-        self.mix.fill([0.; 3]);
-        self.perc_env = 0.;
-        self.delay.fill(0.);
+        self.contacts.clear();
+        self.percussion.clear();
+        self.scanner.clear();
         self.cabinet.clear();
         self.room.reset();
-        self.rewire_samples = 0;
-        self.perc_release = 0.;
-        self.bass = 0.;
+        self.amplifier.clear();
         self.traces = [[0.; 32]; 2];
     }
     pub fn note(&mut self, m: usize, n: u8, down: bool) {
-        if m >= 3 || !(36..=if m == 2 { 60 } else { 96 }).contains(&n) {
+        self.key(m, n, if down { 84. / 127. } else { 0. }, 0.);
+    }
+    /// A normalized note-on velocity or zero to release. Release speed
+    /// is centered on MIDI 64, matching the input decoder's articulation.
+    pub fn key(&mut self, m: usize, n: u8, velocity: f32, release: f32) {
+        let down = velocity > 0.;
+        if m >= 3 || !(LOW..=HIGH).contains(&n) {
             return;
         }
-        let bit = 1u64 << (n - 36);
+        let bit = 1u128 << (n - LOW);
         if (self.held[m] & bit != 0) == down {
             return;
         }
         if down {
-            if m == 0 && self.held[0] == 0 && self.panel.percussion() {
-                self.perc_env = 1.
-            }
             self.held[m] |= bit;
             self.last = (m, n);
         } else {
             self.held[m] &= !bit;
-            if !self.held.iter().all(|&h| h == 0) && self.last == (m, n) {
-                let k = self.held.iter().position(|&h| h != 0).unwrap();
-                self.last = (k, 99 - self.held[k].leading_zeros() as u8);
-            }
-        }
-        // Never slow a new key attack to finish a panel change.
-        self.rewire_samples = 0;
-        self.wire()
-    }
-    // Keys sharing a wheel cannot beat against one another. Accumulate
-    // contact conductances at wiring changes instead of running a voice
-    // for every pressed key and drawbar at audio rate.
-    fn wire(&mut self) {
-        self.target.fill([0.; 3]);
-        const TAP: [f32; 9] = [0., 0.089, 0.126, 0.178, 0.251, 0.355, 0.501, 0.708, 1.];
-        for (m, mut bits) in self.held.into_iter().enumerate() {
-            let bars = self.panel.bars(m);
-            let bus = self.panel[if m == 0 { SWELL_VIB } else { GREAT_VIB }] as usize;
-            let level = if m == 2 {
-                1.36
-            } else if m == 0 && self.panel.percussion() && self.panel[SOFT] == 0 {
-                0.7
-            } else {
-                1.
-            };
-            while bits != 0 {
-                let key = 36 + bits.trailing_zeros() as u8;
-                bits &= bits - 1;
-                for (i, &v) in bars.iter().enumerate() {
-                    if v != 0 {
-                        let index = wheel(m, key, i);
-                        self.target[index][bus] += level * TAP[v as usize];
-                    }
-                }
-                if m == 0 && self.panel.percussion() {
-                    self.target[wheel(m, key, 3 + self.panel[THIRD] as usize)][2] += 1.;
+            if self.last == (m, n) {
+                if let Some(k) = self.held.iter().position(|&h| h != 0) {
+                    self.last = (k, LOW + self.held[k].ilog2() as u8);
                 }
             }
         }
-    }
-    fn vibrato(&mut self, signal: f32) -> f32 {
-        self.delay[self.head] = signal;
-        // The scanner sweeps the tapped line at about 6.9 Hz.
-        self.scanner = (self.scanner + self.speed * 6.9 / self.rate).fract();
-        let mode = self.panel[SCANNER] as usize;
-        let depth = [0.00013, 0.00022, 0.00033][mode % 3];
-        let pos = self.rate * (0.00048 + depth * sine(&self.table, self.scanner));
-        let a = self.head.wrapping_sub(pos as usize);
-        let wet = self.delay[a & 2047] * (1. - pos.fract())
-            + self.delay[a.wrapping_sub(1) & 2047] * pos.fract();
-        self.head = (self.head + 1) & 2047;
-        if mode >= 3 {
-            0.63 * (signal + wet)
-        } else {
-            wet
-        }
-    }
-    fn percussion_level(&self) -> f32 {
-        self.perc_env * if self.panel[SOFT] != 0 { 0.72 } else { 1.4 }
+        self.scope_rate = scope_rate(self.last.0, self.last.1, self.rate);
+        let speed = if down { velocity } else { 0.5 * (1. + release) };
+        self.contacts.key(m, n, down, speed.clamp(0., 1.));
     }
     pub fn sample(&mut self) -> [f32; 2] {
-        // The starter brings the shaft into capture range. The synchronous
-        // motor alone cannot restart a stationary generator.
-        let run = self.panel[RUN] != 0;
-        if run && self.speed > 0.83 {
-            self.speed = (self.speed + 2. / self.rate).min(1.)
-        } else if self.panel[START] != 0 {
-            self.speed = (self.speed + 0.19 / self.rate).min(0.98)
-        } else {
-            self.speed = (self.speed - 0.22 / self.rate).max(0.)
-        }
-        self.shaft = (self.shaft + self.speed * 0.21 / self.rate).fract();
-        // Changing a whole registration under a held chord moves many
-        // contacts together. Blend for 12 ms, then resume normal keying.
-        let ramp = if self.rewire_samples > 0 {
-            let step = 1. / self.rewire_samples as f32;
-            self.rewire_samples -= 1;
-            Some(step)
-        } else {
-            None
-        };
-        let mut buses = [0.; 3];
-        for i in 0..WHEELS {
-            let phase = self.phases[i].wrapping_add((self.step[i] * self.speed) as u32);
-            self.phases[i] = phase;
-            let k = (phase >> 20) as usize;
-            let frac = (phase & 0xfffff) as f32 / 1048576.;
-            let mut y = self.table[k] + (self.table[k + 1] - self.table[k]) * frac;
-            // The bottom octave uses complex pedal wheels. Model a small
-            // third and fifth partial, phase-locked to the same teeth.
-            if i < 12 {
-                y += 0.18 * self.table[(3 * k) & 4095] + 0.07 * self.table[(5 * k) & 4095];
-            }
-            let step = ramp.unwrap_or(self.contact[i]);
-            for (j, b) in buses.iter_mut().enumerate() {
-                let gain = &mut self.mix[i][j];
-                *gain += step * (self.target[i][j] - *gain);
-                if *gain < 1e-12 {
-                    *gain = 0.
-                }
-                *b += y * *gain;
-            }
-        }
-        let perc = if ramp.is_some() && !self.panel.percussion() {
-            self.perc_release
-        } else {
-            self.percussion_level()
-        };
-        self.perc_env *= self.decay[self.panel[FAST_DECAY] as usize];
-        if self.perc_env < 1e-7 {
-            self.perc_env = 0.
-        }
-        let signal = buses[0] + self.vibrato(buses[1]) + perc * buses[2];
-        self.scope_clock += 8000.;
+        let speed = self.motor.advance(&self.panel);
+        self.generator.advance(speed);
+        let buses = self.contacts.mix(&self.generator, &self.table, speed);
+        let perc = self.percussion.sample(
+            buses[2],
+            &self.panel,
+            self.contacts.triggered(),
+            self.held[0] != 0,
+        );
+        let signal = buses[0] + self.scanner.sample(buses[1], speed) + perc;
+        self.scope_clock += self.scope_rate;
         if self.scope_clock >= self.rate {
             self.scope_clock -= self.rate;
             let pick = wheel(self.last.0, self.last.1, 2);
-            self.traces[0][self.scope_index] =
-                self.table[(self.phases[pick] >> 20) as usize] * self.speed;
+            self.traces[0][self.scope_index] = self.generator.voltage(pick, &self.table) * speed;
             self.traces[1][self.scope_index] = signal;
             self.scope_index = (self.scope_index + 1) & 31;
         }
-        let pedal = self.panel[EXPRESSION] as f32 / 127.;
-        let vol = if self.panel[QUIET] != 0 { 0.49 } else { 1. };
-        let amp = if run {
-            vol * (0.035 + pedal * pedal) * self.speed
-        } else {
-            0.
-        };
-        self.expression += (amp - self.expression) * self.gate;
-        if self.expression < 1e-10 {
-            self.expression = 0.
-        }
-        // The expression network retains more bass at quiet settings.
-        self.bass += self.bass_pole * (signal - self.bass);
-        if self.bass.abs() < 1e-12 {
-            self.bass = 0.
-        }
-        let voiced = signal + (1. - pedal) * 0.57 * self.bass;
-        let output =
-            self.cabinet
-                .sample(voiced * self.expression * 0.115, &self.panel, &self.table);
-        // Leave normal playing untouched. Soften just the occasional peak
-        // where the room return reinforces a heavily driven cabinet.
+        let feeds = self.amplifier.sample(signal, self.motor.supply());
+        let output = self.cabinet.sample(feeds, &self.panel);
+        // Match levels before the safety knee. On a full registration
+        // the line voltage can exceed unity while the actual output has
+        // ample headroom. Clipping that voltage adds spurious harmonics.
         let trim = self.cabinet.output_trim();
-        self.room.process(output).map(|x| {
+        self.room.process(output).map(|v| {
+            let x = trim * v;
             let excess = x.abs() - 0.9;
-            trim * if excess > 0. {
+            if excess > 0. {
                 (0.9 + excess / (1. + 10. * excess)).copysign(x)
             } else {
                 x
@@ -358,6 +223,7 @@ impl Organ {
 
 #[cfg(test)]
 mod tests {
+    use super::generator::SOURCES;
     use super::*;
 
     #[test]
@@ -480,10 +346,30 @@ mod tests {
         }
         o.configure(Panel::lush());
         o.note(0, 60, false);
+        for _ in 0..192 {
+            o.sample();
+        }
         o.note(0, 64, true);
-        assert_eq!(o.rewire_samples, 0);
-        assert_eq!(o.motion().percussion, 1.);
+        // New springs use the destination setting immediately while the
+        // earlier chord is still fading across banks.
+        assert!(o.contacts.changing());
+        assert!(o.motion().percussion > 0.99);
+        for _ in 0..200 {
+            o.sample();
+        }
+        assert_eq!(o.contacts.gain(wheel(0, 64, 4))[2], 1.);
     }
+    #[test]
+    fn scope_covers_at_least_one_cycle_even_on_the_dividers() {
+        for rate in [32_000., 44_100., 48_000., 96_000., 192_000.] {
+            for n in LOW..=HIGH {
+                let clock = scope_rate(0, n, rate);
+                let cycles = 31. * frequency(wheel(0, n, 2)) / clock;
+                assert!(clock <= rate && (1.0..4.1).contains(&cycles));
+            }
+        }
+    }
+
     #[test]
     fn octave_foldback_and_shared_pitch() {
         assert_eq!(frequency(wheel(0, 69, 2)), 440.);
@@ -491,9 +377,15 @@ mod tests {
         assert_eq!(wheel(2, 36, 0), 0);
         assert_eq!(wheel(0, 96, 8), wheel(0, 84, 8));
         for m in 0..3 {
-            for k in 36..=if m == 2 { 60 } else { 96 } {
+            for k in LOW..=HIGH {
+                let cents =
+                    1200. * (frequency(wheel(m, k, 2)) / 440.).log2() - 100. * (f32::from(k) - 69.);
+                assert!(
+                    cents.abs() < 2.5,
+                    "8′ on part {m} note {k} is off by {cents} cents"
+                );
                 for j in 0..9 {
-                    assert!(wheel(m, k, j) < WHEELS)
+                    assert!(wheel(m, k, j) < SOURCES)
                 }
             }
         }
@@ -503,18 +395,59 @@ mod tests {
         }
     }
     #[test]
+    fn every_piano_key_sounds_and_releases_on_each_part() {
+        for panel in [Panel::dry(), Panel::lush()] {
+            let mut o = Organ::new(48000.);
+            o.configure(panel);
+            for m in 0..3 {
+                o.note(m, LOW - 1, true);
+                o.note(m, HIGH + 1, true);
+                assert_eq!(o.held, [0; 3]);
+                for n in LOW..=HIGH {
+                    o.clear();
+                    o.note(m, n, true);
+                    assert_eq!(o.held[m], 1u128 << (n - LOW));
+                    let mut peak = 0f32;
+                    for _ in 0..2048 {
+                        for v in o.sample() {
+                            assert!(v.is_finite());
+                            peak = peak.max(v.abs());
+                        }
+                    }
+                    assert!(peak > 0.001, "Silent part {m}, note {n}, peak {peak}");
+                    o.note(m, n, false);
+                    assert_eq!(o.held, [0; 3]);
+                    for _ in 0..256 {
+                        o.sample();
+                    }
+                    assert!(o.contacts.idle());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reverse_keys_cancel_and_switch_banks() {
         let mut p = Panel::default();
+        assert_eq!(p.fixed_voice(2), None);
         for m in 0..2 {
             p.set(UPPER + m, 0);
             assert_eq!(p.bars(m), [0; 9]);
+            assert_eq!(p.fixed_voice(m), Some("Cancel"));
             for v in 1..=11 {
                 p.set(UPPER + m, v);
+                assert_eq!(p.fixed_voice(m).is_some(), v < 10);
                 assert!(p.bars(m).iter().all(|x| *x <= 8));
                 assert!(p.bars(m).iter().any(|x| *x > 0))
             }
+            // The same reverse key selects different wiring on each manual.
+            p.set(UPPER + m, 3);
+            assert_eq!(p.fixed_voice(m), Some(["French Horn", "Clarinet"][m]));
+            let board = p.bars(m);
             p.set(bank(m, false) + 2, 4);
             p.set(bank(m, true) + 2, 6);
+            assert_eq!(p.bars(m), board);
+            p.set(UPPER + m, 11);
             assert_eq!(p.bars(m)[2], 6);
             p.set(UPPER + m, 10);
             assert_eq!(p.bars(m)[2], 4);
@@ -528,30 +461,77 @@ mod tests {
         o.configure(p);
         assert_eq!(p.bars(0)[8], 0);
         o.note(1, 60, true);
-        assert_eq!(o.perc_env, 0.);
+        assert_eq!(o.motion().percussion, 0.);
         o.note(0, 60, true);
         for _ in 0..4800 {
             o.sample();
         }
-        let level = o.perc_env;
+        let level = o.motion().percussion;
         assert!(level > 0. && level < 0.8);
         o.note(0, 67, true);
         o.note(0, 60, false);
         o.note(0, 70, true);
-        assert_eq!(o.perc_env, level);
+        assert_eq!(o.motion().percussion, level);
         o.note(0, 70, false);
         o.note(0, 67, false);
+        assert_eq!(o.motion().percussion, 0.);
         o.note(0, 64, true);
-        assert_eq!(o.perc_env, 1.);
-        assert_eq!(o.target[wheel(0, 64, 4)][2], 1.);
+        // With no time between notes the capacitor cannot have recharged.
+        assert_eq!(o.motion().percussion, level);
+        o.note(0, 64, false);
+        for _ in 0..14400 {
+            o.sample();
+        }
+        o.note(0, 64, true);
+        assert_eq!(o.motion().percussion, 1.);
+        for _ in 0..200 {
+            o.sample();
+        }
+        assert_eq!(o.contacts.gain(wheel(0, 64, 4))[2], 1.);
         p.set(THIRD, 0);
         o.configure(p);
-        assert_eq!(o.target[wheel(0, 64, 3)][2], 1.);
+        assert_eq!(o.contacts.gain(wheel(0, 64, 3))[2], 1.);
         p.set(PERC, 0);
         o.configure(p);
         assert_eq!(p.bars(0)[8], 8);
-        assert_eq!(o.perc_env, 0.);
+        assert_eq!(o.motion().percussion, 0.);
     }
+    #[test]
+    fn the_borrowed_harmonic_joins_after_the_scanner() {
+        // No drawbars on the upper manual. The borrowed second and third
+        // harmonics must still sound, unaffected by Swell Vibrato.
+        let mut p = Panel::dry();
+        p.set(PERC, 1);
+        p.set(FAST_DECAY, 1);
+        for bar in 0..9 {
+            p.set(bank(0, true) + bar, 0);
+        }
+        for third in [0, 1] {
+            p.set(THIRD, third);
+            let mut plain = Organ::new(48000.);
+            let mut scanned = Organ::new(48000.);
+            plain.configure(p);
+            let mut q = p;
+            q.set(SWELL_VIB, 1);
+            scanned.configure(q);
+            for o in [&mut plain, &mut scanned] {
+                o.note(0, 48, true);
+            }
+            let mut peak = 0_f32;
+            for _ in 0..7200 {
+                let line = plain.sample();
+                assert_eq!(scanned.sample(), line);
+                peak = peak.max(line[0].abs());
+            }
+            assert!(peak > 0.005);
+            for tap in [0, 1] {
+                let i = wheel(0, 48, 3 + tap);
+                let keyed = if tap == usize::from(third) { 1. } else { 0. };
+                assert_eq!(scanned.contacts.gain(i), [0., 0., keyed]);
+            }
+        }
+    }
+
     #[test]
     fn without_room_a_released_chord_decays_to_silence_while_the_generator_keeps_turning() {
         let mut o = Organ::new(48000.);
@@ -601,27 +581,86 @@ mod tests {
         assert!(h < d && h > 40.);
     }
     #[test]
+    fn a_brief_run_interruption_bends_a_held_tone_and_resynchronizes() {
+        for rate in [32000, 44100, 48000, 96000, 192000] {
+            let mut p = Panel::dry();
+            p.set(9, 0);
+            p.set(10, 0);
+            let mut o = Organ::with_panel(rate as f64, p);
+            o.note(0, 69, true);
+            for _ in 0..rate / 10 {
+                o.sample();
+            }
+            p.set(RUN, 0);
+            o.configure(p);
+            for _ in 0..rate / 4 {
+                o.sample();
+            }
+            assert!((0.92..0.95).contains(&o.motion().speed));
+            let mut last = o.sample()[0];
+            let mut cycles = 0;
+            for _ in 0..rate / 10 {
+                let y = o.sample()[0];
+                cycles += usize::from(last < 0. && y >= 0.);
+                last = y;
+            }
+            assert!(
+                (39..=42).contains(&cycles),
+                "coasting A4 at {rate} Hz: {cycles} cycles"
+            );
+            p.set(RUN, 1);
+            o.configure(p);
+            for _ in 0..rate {
+                o.sample();
+            }
+            assert_eq!(o.motion().speed, 1.);
+            assert_ne!(o.motion().held[0], 0);
+        }
+    }
+
+    #[test]
+    fn restoring_a_stopped_console_does_not_replay_the_shutdown() {
+        let mut p = Panel::dry();
+        p.set(RUN, 0);
+        let mut o = Organ::with_panel(48000., p);
+        assert_eq!(o.motion().speed, 0.);
+        o.note(0, 48, true);
+        p.set(RUN, 1);
+        o.configure(p);
+        for _ in 0..4800 {
+            assert_eq!(o.sample(), [0.; 2]);
+        }
+        assert_eq!(o.motion().traces, [[0.; 32]; 2]);
+        p.set(START, 1);
+        o.configure(p);
+        let peak = (0..24000).map(|_| o.sample()[0].abs()).fold(0., f32::max);
+        assert!(peak > 0.0001 && o.motion().speed > 0.);
+    }
+
+    #[test]
     fn start_motor_can_recapture_a_stopped_generator() {
         let mut o = Organ::new(32000.);
+        o.note(0, 60, true);
         let mut p = Panel::default();
         p.set(RUN, 0);
         o.configure(p);
         for _ in 0..160000 {
             o.sample();
         }
-        assert_eq!(o.speed, 0.);
+        assert_eq!(o.motion().speed, 0.);
+        assert_eq!(o.motion().traces, [[0.; 32]; 2]);
         p.set(RUN, 1);
         o.configure(p);
         for _ in 0..100 {
             o.sample();
         }
-        assert_eq!(o.speed, 0.);
+        assert_eq!(o.motion().speed, 0.);
         p.set(START, 1);
         o.configure(p);
         for _ in 0..160000 {
             o.sample();
         }
-        assert_eq!(o.speed, 1.);
+        assert_eq!(o.motion().speed, 1.);
     }
     #[test]
     fn play_change_stops_and_panic_at_device_rates() {
@@ -631,11 +670,11 @@ mod tests {
             let mut peak = 0f32;
             let mut side = 0f32;
             for m in 0..3 {
-                for n in 36..=96 {
+                for n in LOW..=HIGH {
                     o.note(m, n, true)
                 }
             }
-            assert_eq!(o.held.map(u64::count_ones), [61, 61, 25]);
+            assert_eq!(o.held.map(u128::count_ones), [88; 3]);
             for mode in 0..6 {
                 p.set(SCANNER, mode);
                 p.set(SWELL_VIB, 1);

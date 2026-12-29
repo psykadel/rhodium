@@ -3,7 +3,7 @@ use super::*;
 
 const BRASS: u32 = 0xe8c38c;
 
-unsafe fn pen(g: Id, width: f64, colour: u32, alpha: f64) {
+pub(super) unsafe fn pen(g: Id, width: f64, colour: u32, alpha: f64) {
     let [r, j, b] = rgb(colour);
     CGContextSetRGBStrokeColor(g, r, j, b, alpha);
     CGContextSetLineWidth(g, width);
@@ -12,7 +12,7 @@ unsafe fn pen(g: Id, width: f64, colour: u32, alpha: f64) {
 
 // Round a short section on each side of a bend. Clamp both tangents so
 // the moving elbow can't fold back on itself as it passes under a label.
-unsafe fn leader(g: Id, scale: f64, path: &[Point]) {
+pub(super) unsafe fn leader(g: Id, scale: f64, path: &[Point]) {
     let first = path[0];
     pen(g, (scale * 0.85).max(0.65), BRASS, 0.78);
     CGContextMoveToPoint(g, first.x, first.y);
@@ -33,7 +33,7 @@ unsafe fn leader(g: Id, scale: f64, path: &[Point]) {
     CGContextStrokePath(g);
 }
 
-unsafe fn glow(g: Id, centre: Point, radius: f64, color: u32, power: f64) {
+pub(super) unsafe fn glow(g: Id, centre: Point, radius: f64, color: u32, power: f64) {
     if power < 0.01 {
         return;
     }
@@ -60,7 +60,7 @@ unsafe fn glow(g: Id, centre: Point, radius: f64, color: u32, power: f64) {
     CGColorSpaceRelease(space);
 }
 
-unsafe fn mark(g: Id, p: Point, scale: f64) {
+pub(super) unsafe fn mark(g: Id, p: Point, scale: f64) {
     let r = 3.7 * scale.max(0.66);
     ink(g, 0x191009, 0.91);
     CGContextFillEllipseInRect(g, rect(p.x - r, p.y - r, r * 2., r * 2.));

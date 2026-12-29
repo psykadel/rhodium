@@ -5,6 +5,8 @@ use std::{
     io::{BufWriter, Write},
     time::Instant,
 };
+#[path = "../../validation/hammond.rs"]
+mod hammond;
 #[path = "../../validation/score.rs"]
 mod score;
 #[path = "lab/touch.rs"]
@@ -99,6 +101,7 @@ fn main() {
             }
         }
         Some("live") => live(),
+        Some("hammond") => hammond::report(),
         Some("compare") => compare(env::args().nth(2)),
         Some("sweep") => sweep(),
         Some("takes") => takes(Quality::Live),
@@ -369,18 +372,30 @@ fn demo() {
         }
         data.push(p.sample());
     }
-    let mut w = BufWriter::new(File::create("dist/Rhodium.wav").unwrap());
+    wave("dist/Rhodium.wav", SR as u32, 1, &data);
+}
+
+// Interleaved signed 16-bit PCM. Preserve the level of the engine.
+fn wave(path: &str, rate: u32, channels: u16, data: &[f32]) {
+    let mut w = BufWriter::new(File::create(path).unwrap());
     let len = 2 * data.len() as u32;
+    let stride = 2 * channels;
     w.write_all(b"RIFF").unwrap();
     w.write_all(&(36 + len).to_le_bytes()).unwrap();
     w.write_all(b"WAVEfmt ").unwrap();
-    for v in [16u32, 65537, SR as u32, 2 * SR as u32, 16 * 65536 + 2] {
-        w.write_all(&v.to_le_bytes()).unwrap();
-    }
+    w.write_all(&16_u32.to_le_bytes()).unwrap();
+    w.write_all(&1_u16.to_le_bytes()).unwrap();
+    w.write_all(&channels.to_le_bytes()).unwrap();
+    w.write_all(&rate.to_le_bytes()).unwrap();
+    w.write_all(&(rate * u32::from(stride)).to_le_bytes())
+        .unwrap();
+    w.write_all(&stride.to_le_bytes()).unwrap();
+    w.write_all(&16_u16.to_le_bytes()).unwrap();
     w.write_all(b"data").unwrap();
     w.write_all(&len.to_le_bytes()).unwrap();
     for x in data {
         w.write_all(&((x * 32767.).round() as i16).to_le_bytes())
             .unwrap();
     }
+    w.flush().unwrap();
 }

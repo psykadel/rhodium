@@ -3,21 +3,30 @@
 use super::*;
 use director::{ease, Axis};
 use rhodium::organ::{
-    Motion, Panel, EXPRESSION, FAST, FAST_DECAY, GREAT_VIB, PERC, QUIET, RUN, SCANNER, SOFT, START,
-    SWELL_VIB, THIRD, UPPER,
+    pickup, wheel, Motion, Panel, EXPRESSION, FAST, FAST_DECAY, GREAT_VIB, PERC, QUIET, RUN,
+    SCANNER, SOFT, START, SWELL_VIB, TEETH, THIRD, UPPER, WHEELS,
 };
 use std::ops::Range;
+mod legends;
+mod software;
 mod studio;
 const DATA: &[u8] = include_bytes!("../../../../../assets/organ.r3d");
 const WIDTH: usize = 2240;
 const HEIGHT: usize = 1400;
-const MANUAL: usize = 73;
-const PEDALS: usize = 147;
-const STOPS: usize = 172;
-const TABS: usize = 210;
-const COVER: usize = 222;
-const GENERATOR: usize = 226;
-const SCAN: usize = 228;
+// Same articulation order as art/organ.py. The twelve reverse keys
+// precede each set of 88 musical keys and have independent hit targets.
+const PRESETS: usize = rhodium::organ::PRESETS.len();
+const MANUAL: usize = PRESETS + KEYS;
+const PEDALS: usize = 1 + 2 * MANUAL;
+const STOPS: usize = PEDALS + 25;
+const TABS: usize = STOPS + 38;
+const COVER: usize = TABS + SWITCHES.len();
+const SHAFT: usize = COVER + 4;
+const PICKUPS: usize = SHAFT + 1;
+const GENERATOR: usize = PICKUPS + WHEELS;
+const HUB: usize = GENERATOR + 8;
+const COIL: usize = HUB + 1;
+const SCAN: usize = COIL + 1;
 const SWITCHES: [usize; 12] = [
     SWELL_VIB, GREAT_VIB, QUIET, PERC, SOFT, FAST_DECAY, THIRD, SCANNER, FAST, EXPRESSION, START,
     RUN,
@@ -45,7 +54,53 @@ struct Surface {
     color: [f32; 4],
     finish: [f32; 4],
 }
+// The exporter keeps each object's triangles together. Bound short runs
+// in the rest mesh once so a glissando skips most of the case and hardware.
+const PICK_BATCH: usize = 96 * 3;
+struct Bounds {
+    lo: Vertex,
+    hi: Vertex,
+}
+impl Bounds {
+    fn of(points: &[Surface], indices: &[u32]) -> Self {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for &index in indices {
+            let p = points[index as usize].xyz;
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        // Allow a little roundoff between posing a vertex and unposing a ray.
+        Self {
+            lo: lo.map(|x| x - 1e-5),
+            hi: hi.map(|x| x + 1e-5),
+        }
+    }
+    fn intersects(&self, eye: Vertex, dir: Vertex, mut far: f32) -> bool {
+        let mut near = 0f32;
+        for i in 0..3 {
+            if dir[i] == 0. {
+                if eye[i] < self.lo[i] || eye[i] > self.hi[i] {
+                    return false;
+                }
+                continue;
+            }
+            let a = (self.lo[i] - eye[i]) / dir[i];
+            let b = (self.hi[i] - eye[i]) / dir[i];
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if near > far {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 struct Joint {
+    batches: Vec<Bounds>,
     points: Range<usize>,
     indices: Range<usize>,
     pivot: Vertex,
@@ -55,12 +110,23 @@ struct Joint {
     value: f32,
     lit: f32,
 }
+impl Joint {
+    fn rest_ray(&self, eye: Vertex, dir: Vertex) -> (Vertex, Vertex) {
+        if self.value == 0. {
+            return (eye, dir);
+        }
+        let base = add(self.pivot, self.slide, self.value);
+        let (s, c) = (-self.angle * self.value).sin_cos();
+        let undo = |v| rotate(v, self.axis, s, c);
+        (add(self.pivot, undo(add(eye, base, -1.)), 1.), undo(dir))
+    }
+}
 struct Model {
     parts: Vec<Joint>,
     indices: Vec<u32>,
     rest: Vec<Surface>,
     posed: Vec<Surface>,
-    dirty: Range<usize>,
+    dirty: [bool; SCAN + 2],
 }
 impl Model {
     fn read() -> Self {
@@ -103,6 +169,10 @@ impl Model {
             }));
             indices.extend((0..nf * 3).map(|_| (base + r.int()) as u32));
             parts.push(Joint {
+                batches: indices[start..]
+                    .chunks(PICK_BATCH)
+                    .map(|batch| Bounds::of(&rest, batch))
+                    .collect(),
                 points: base..rest.len(),
                 indices: start..indices.len(),
                 pivot,
@@ -113,12 +183,12 @@ impl Model {
                 lit: 0.,
             });
         }
-        assert!(r.0.is_empty() && parts.len() == 230);
+        assert!(r.0.is_empty() && parts.len() == SCAN + 2);
         Self {
             parts,
             indices,
             posed: rest.clone(),
-            dirty: 0..rest.len(),
+            dirty: [false; SCAN + 2],
             rest,
         }
     }
@@ -127,10 +197,15 @@ impl Model {
         if joint.value == value && joint.lit == lit {
             return;
         }
-        joint.value = value;
         joint.lit = lit;
-        self.dirty.start = self.dirty.start.min(joint.points.start);
-        self.dirty.end = self.dirty.end.max(joint.points.end);
+        self.dirty[id] = true;
+        if joint.value == value {
+            for p in &mut self.posed[joint.points.clone()] {
+                p.finish[3] = lit;
+            }
+            return;
+        }
+        joint.value = value;
         let (s, c) = (value * joint.angle).sin_cos();
         let base = add(joint.pivot, joint.slide, value);
         for k in joint.points.clone() {
@@ -143,6 +218,27 @@ impl Model {
             );
             p.normal = rotate(rest.normal, joint.axis, s, c);
             p.finish[3] = lit;
+        }
+    }
+    // A key at one end and the scanner at the other must not upload the
+    // intervening cabinet. Keep short gaps in a single transfer.
+    fn changes(&self, mut upload: impl FnMut(Range<usize>)) {
+        let mut span = 0..0;
+        for (part, &changed) in self.parts.iter().zip(&self.dirty) {
+            if !changed {
+                continue;
+            }
+            if span.is_empty() || part.points.start > span.end + 256 {
+                if !span.is_empty() {
+                    upload(span);
+                }
+                span = part.points.clone();
+            } else {
+                span.end = part.points.end;
+            }
+        }
+        if !span.is_empty() {
+            upload(span);
         }
     }
     fn indices(&self, parts: Range<usize>) -> Range<usize> {
@@ -197,6 +293,7 @@ struct Tracking {
     yaw: f32,
     pitch: f32,
     time: f32,
+    overscan: f32,
     pinned: bool,
     manual: bool,
 }
@@ -218,7 +315,7 @@ impl Tracking {
                 continue;
             }
             while notes != 0 {
-                let n = 36 + notes.trailing_zeros() as u8;
+                let n = LOW + notes.trailing_zeros() as u8;
                 let id = key_id(manual, n);
                 let x = model.parts[id].pivot[0];
                 min = min.min(x);
@@ -241,30 +338,37 @@ impl Tracking {
         }
         self.close.aim(f32::from(self.pinned || follow), 2.3, dt);
     }
-    fn lens(&self, xray: bool) -> Lens {
+    fn lens(&self, xray: bool, columns: bool) -> Lens {
         let arc = (self.time * std::f32::consts::TAU / 40.).sin();
         let close = ease(self.close.value);
         let focus = self.focus.value;
         if xray {
+            let (width, center) = if columns {
+                (4.97, [552., 382.])
+            } else {
+                (3.46, [545., 435.])
+            };
             return Lens::new(
-                [0.38 + focus * 0.06, 0.07, 0.51],
-                -0.17 + 0.052 * arc + 0.09 * focus,
+                [0.38 + focus * 0.108, 0.07, 0.51],
+                -0.17 + 0.052 * arc + 0.118 * focus,
                 0.205,
                 4.68,
-                3.56,
-                [536., 443.],
+                width,
+                center,
             );
         }
         let bass = self.bass.value * close;
         let yaw = if self.manual {
             self.yaw
         } else {
-            0.375 + 0.11 * arc - 0.272 * close + focus * 0.28
+            // Keep the end cheek clear of C8 and the depressed preset B
+            // clear of A0 at the furthest point of the idle orbit.
+            0.31 + 0.092 * arc - 0.207 * close + focus * 0.28
         };
         let tilt = if self.manual {
             self.pitch
         } else {
-            0.36 + 0.27 * close - 0.13 * bass
+            0.38 + 0.25 * close - 0.13 * bass
         };
         let aim = [
             0.433 * (1. - close) + focus * close * 0.69,
@@ -297,21 +401,43 @@ impl Tracking {
             }
             lens.camera.0[12] /= zoom;
         }
+        lens.camera.0[12] /= 1. + self.overscan;
         lens
     }
 }
+// There are still 25 physical pedals. Show outlying MIDI notes on the
+// closest matching pedal by octave, keeping the original pitch in audio.
+fn pedal_key(n: u8) -> u8 {
+    match n {
+        ..36 => 36 + n % 12,
+        36..=60 => n,
+        _ => 49 + (n - 49) % 12,
+    }
+}
+// Preset indices 0..12 sit outside the musical range LOW..=HIGH.
 fn key_id(m: usize, n: u8) -> usize {
     if m == 2 {
-        PEDALS + (n - 36) as usize
+        PEDALS + (pedal_key(n) - 36) as usize
     } else {
-        1 + MANUAL * m + (n - 24) as usize
+        let offset = if n < LOW {
+            n as usize
+        } else {
+            PRESETS + (n - LOW) as usize
+        };
+        1 + MANUAL * m + offset
     }
 }
 fn key(id: usize) -> (usize, u8) {
     if id >= PEDALS {
         (2, 36 + (id - PEDALS) as u8)
     } else {
-        ((id - 1) / MANUAL, 24 + ((id - 1) % MANUAL) as u8)
+        let offset = (id - 1) % MANUAL;
+        let n = if offset < PRESETS {
+            offset as u8
+        } else {
+            LOW + (offset - PRESETS) as u8
+        };
+        ((id - 1) / MANUAL, n)
     }
 }
 
@@ -319,12 +445,15 @@ pub(in crate::mac::ui) struct ConsoleRig {
     model: Model,
     gpu: Option<studio::Studio>,
     pixels: Vec<u32>,
+    rows: Range<usize>,
     last_frame: Option<(Camera, bool)>,
-    depth: Vec<f32>,
+    software: software::Renderer,
     tracking: Tracking,
     last: Instant,
     presentation: Option<f64>,
     xray: bool,
+    profile: usize,
+    columns: bool,
     lens: Lens,
 }
 impl ConsoleRig {
@@ -338,14 +467,17 @@ impl ConsoleRig {
         Self {
             gpu: studio::Studio::new(&model),
             pixels: vec![0; WIDTH * HEIGHT],
+            rows: 0..HEIGHT,
             last_frame: None,
-            depth: Vec::new(),
-            lens: tracking.lens(false),
+            software: software::Renderer::default(),
+            lens: tracking.lens(false, false),
             model,
             tracking,
             last: Instant::now(),
             presentation: None,
             xray: false,
+            profile: GENERATOR,
+            columns: false,
         }
     }
     pub fn orbit(&mut self, dx: f64, dy: f64) {
@@ -358,7 +490,7 @@ impl ConsoleRig {
         }
         t.yaw = (t.yaw + dx as f32 * 0.005).clamp(-1.12, 1.12);
         t.pitch = (t.pitch + dy as f32 * 0.004).clamp(0.12, 1.08);
-        self.lens = t.lens(self.xray);
+        self.lens = t.lens(self.xray, self.columns);
     }
     pub fn toggle(&mut self) {
         let t = &mut self.tracking;
@@ -374,24 +506,36 @@ impl ConsoleRig {
         self.presentation = time;
         self.step(dt.min(0.05), p, m, xray, frozen)
     }
-    fn step(&mut self, dt: f32, p: Panel, m: Motion, xray: bool, frozen: bool) {
+    fn step(&mut self, dt: f32, p: Panel, mut m: Motion, xray: bool, frozen: bool) {
+        // Resolve sound sources before folding the 88-note pedal input onto
+        // the 25 physical pedals. Several keys can light the same pickup.
+        if xray {
+            self.light_pickups(p, &m);
+        }
+        let mut pedals = m.held[2];
+        m.held[2] = 0;
+        while pedals != 0 {
+            let n = LOW + pedals.trailing_zeros() as u8;
+            m.held[2] |= 1 << (pedal_key(n) - LOW);
+            pedals &= pedals - 1;
+        }
         self.xray = xray;
         if !frozen {
             self.tracking.step(dt, m, &self.model)
         }
-        self.lens = self.tracking.lens(xray);
+        self.lens = self.tracking.lens(xray, self.columns);
         for i in 1..STOPS {
             let (manual, n) = key(i);
-            let down = if n < 36 {
-                p[UPPER + manual] == n - 24
+            let down = if n < LOW {
+                p[UPPER + manual] == n
             } else {
-                m.held[manual] & (1 << (n - 36)) != 0
+                m.held[manual] & (1 << (n - LOW)) != 0
             };
             let prev = self.model.parts[i].value;
             let goal = f32::from(down);
             let delta = (if down { 47. } else { 22. }) * dt;
             let value = goal.clamp(prev - delta, prev + delta);
-            let lit = if xray && n >= 36 {
+            let lit = if xray && n >= LOW {
                 if manual == 1 {
                     -value
                 } else {
@@ -413,18 +557,138 @@ impl ConsoleRig {
             );
         }
         if xray {
-            self.model.pose(223, m.rotors[0].0, 0.);
-            self.model.pose(224, m.rotors[1].0, 0.);
-            self.model.pose(GENERATOR, m.shaft, 0.);
+            self.model.pose(COVER + 1, m.rotors[0].0, 0.);
+            self.model.pose(COVER + 2, m.rotors[1].0, 0.);
+            self.model.pose(SHAFT, m.shaft, 0.);
+            let (manual, n) = m.last;
+            let family = pickup(wheel(manual, n.clamp(LOW, HIGH), 2)) / 12;
+            if self.profile != GENERATOR + family {
+                self.profile = GENERATOR + family;
+                self.last_frame = None;
+            }
+            self.model.pose(self.profile, m.shaft, 0.);
+            self.model.pose(HUB, m.shaft, 0.);
             self.model.pose(SCAN + 1, m.scanner, 0.);
         }
     }
-    fn views(&self) -> [(Lens, Range<usize>); 4] {
+    fn light_pickups(&mut self, p: Panel, m: &Motion) {
+        let mut light = [0f32; WHEELS];
+        for (manual, mut held) in m.held.into_iter().enumerate() {
+            let bars = p.bars(manual);
+            let color = if manual == 1 { -1. } else { 1. };
+            while held != 0 {
+                let n = LOW + held.trailing_zeros() as u8;
+                held &= held - 1;
+                let mut tap = |bar, level: f32| {
+                    let i = pickup(wheel(manual, n, bar));
+                    if level > light[i].abs() {
+                        light[i] = color * level;
+                    }
+                };
+                for (bar, amount) in bars.into_iter().enumerate() {
+                    if amount > 0 {
+                        tap(bar, 0.25 + 0.75 * f32::from(amount) / 8.);
+                    }
+                }
+                if manual == 0 && p.percussion() {
+                    tap(3 + p[THIRD] as usize, m.percussion);
+                }
+            }
+        }
+        for (i, value) in light.into_iter().enumerate() {
+            self.model.pose(PICKUPS + i, 0., value * m.speed);
+        }
+    }
+    pub fn columns(&self) -> bool {
+        self.columns
+    }
+    pub fn layout(&mut self, b: Rect, xray: bool, p: Panel, m: Motion) {
+        // The settings button can toggle a cutaway between display ticks.
+        // Change both the rendered view and the captions on that frame.
+        if self.xray != xray {
+            self.step(0., p, m, xray, true);
+        }
+        let columns = xray && (b.s.h < 474. || b.s.w > 2.14 * b.s.h);
+        let (_, _, margin) = self.framing(b);
+        if self.columns != columns || self.tracking.overscan != margin {
+            self.tracking.overscan = margin;
+            self.columns = columns;
+            self.lens = self.tracking.lens(xray, columns);
+        }
+        // In a short window the top and bottom of the 3D image can be
+        // well outside the viewport. Leave a border for image filtering.
+        let (o, z) = self.fit(b);
+        let row = |y: f64| ((y - o.y) * HEIGHT as f64 / (H * z)) as usize;
+        let rows = row(0.).saturating_sub(4).min(HEIGHT)..row(b.s.h).saturating_add(5).min(HEIGHT);
+        if self.rows.start > rows.start || self.rows.end < rows.end {
+            self.last_frame = None;
+        }
+        self.rows = rows;
+    }
+    fn framing(&self, b: Rect) -> (f64, f64, f32) {
+        let w = b.s.w;
+        let h = b.s.h;
+        if self.xray && self.columns {
+            // Crop empty space above and below the three columns.
+            let z = (w / W).min(h / 430.);
+            (z, (h - H * z) * 0.5, 0.)
+        } else {
+            // Widen the manual close-up in landscape windows. Keep the
+            // full case for the pedalboard, the idle orbit and X-ray.
+            let hands = if self.xray {
+                0.
+            } else {
+                f64::from(ease(self.tracking.close.value) * (1. - self.tracking.bass.value))
+            };
+            let top = 64. + 36. * hands;
+            let span = H - 144. * hands;
+            let z = (w / W).min(h / span).min((h - 60.).max(1.) / (span - 64.));
+            let y = ((h - H * z) * 0.5).max(60. - top * z);
+            // Extend the lens into unused space around the 16:10 raster.
+            // The matching enlargement in fit() preserves key size and
+            // position. Limit the extra field to keep the image sharp.
+            let gap = y.max(h - H * z - y).max(0.);
+            let cover = (w / W).max(z + 2. * gap / H);
+            let margin = (cover / z.max(0.001) - 1.).clamp(0., 0.8 * hands.max(0.));
+            (z, y, margin as f32)
+        }
+    }
+    /// The image, projected captions and pointer rays use the same rectangle.
+    pub fn fit(&self, b: Rect) -> (Point, f64) {
+        let (z, y, _) = self.framing(b);
+        let scale = z * (1. + f64::from(self.tracking.overscan));
+        (
+            pt((b.s.w - W * scale) * 0.5, y - (scale - z) * H * 0.5),
+            scale,
+        )
+    }
+    pub fn to_stage(&self, p: Point, b: Rect) -> Point {
+        let (o, z) = self.fit(b);
+        pt((p.x - o.x) / z, (p.y - o.y) / z)
+    }
+    fn wheel_lens(&self) -> Lens {
+        let (width, center) = if self.columns {
+            (2.29, [115., 294.])
+        } else {
+            (2.05, [146., 142.])
+        };
+        Lens::new([0.098, 0., 0.], -0.26, 0.025, 1.8, width, center)
+    }
+    fn scanner_lens(&self) -> Lens {
+        let (width, center) = if self.columns {
+            (2.28, [939., 294.])
+        } else {
+            (2.06, [907., 142.])
+        };
+        Lens::new([0., -0.022, 0.], 0.17, 0.04, 1.80, width, center)
+    }
+    fn views(&self) -> [(Lens, Range<usize>); 5] {
         let indices = |r| self.model.indices(r);
         let empty = (self.lens, 0..0);
         if !self.xray {
             return [
                 (self.lens, indices(0..COVER + 1)),
+                empty.clone(),
                 empty.clone(),
                 empty.clone(),
                 empty,
@@ -433,22 +697,65 @@ impl ConsoleRig {
         [
             (self.lens, indices(0..COVER)),
             (self.lens, indices(COVER + 1..GENERATOR)),
-            (
-                Lens::new([0., 0., 0.], 0.32, 0.14, 1.68, 2.31, [120., 138.]),
-                indices(GENERATOR..SCAN),
-            ),
-            (
-                Lens::new([0., 0., 0.], -0.32, 0.19, 1.70, 2.32, [891., 138.]),
-                indices(SCAN..230),
-            ),
+            (self.wheel_lens(), indices(self.profile..self.profile + 1)),
+            (self.wheel_lens(), indices(HUB..SCAN)),
+            (self.scanner_lens(), indices(SCAN..SCAN + 2)),
         ]
     }
-    pub fn speaker(&self, upper: bool) -> Point {
-        self.lens.project([
-            if upper { 1.065 } else { 1.18 },
-            0.19,
-            if upper { 0.853 } else { 0.275 },
-        ])
+    /// Air gap between the passing tooth and the pole. This is the same
+    /// scalloped profile, in metres, that art/organ.py mills into the rim.
+    pub fn air_gap(&self) -> (usize, Point, Point) {
+        let teeth = TEETH[self.profile - GENERATOR];
+        let turn = self.model.parts[self.profile].value;
+        let mut wave = (std::f32::consts::TAU * turn * teeth as f32).cos();
+        if teeth >= 8 {
+            wave *= 1.21 - 0.21 * wave * wave;
+        }
+        let depth = (0.236 / teeth as f32).min(0.024);
+        let edge = 0.085 - depth * 0.5 * (1. - wave);
+        let lens = self.wheel_lens();
+        (
+            teeth,
+            lens.project([edge, 0., 0.]),
+            lens.project([0.092, 0., 0.]),
+        )
+    }
+    pub fn scanner_tip(&self, trail: f32) -> Point {
+        let turn = self.model.parts[SCAN + 1].value - trail;
+        let (s, c) = (std::f32::consts::TAU * turn).sin_cos();
+        self.scanner_lens().project([0.055 * s, -0.051, 0.055 * c])
+    }
+    pub fn pickup_lights(&self) -> impl Iterator<Item = (Point, f32)> + '_ {
+        self.model.parts[PICKUPS..GENERATOR]
+            .iter()
+            .filter(|p| p.lit.abs() > 0.01)
+            .map(|p| (self.lens.project(p.pivot), p.lit))
+    }
+    pub fn generator(&self) -> Point {
+        self.lens.project([-0.3575, 0.194, 0.396])
+    }
+    pub fn cabinet_anchor(&self, i: usize) -> Point {
+        self.lens.project(
+            [
+                [1.04, 0.275, 0.841],
+                [1.301, 0.194, 0.603],
+                [1.146, 0.139, 0.417],
+            ][i],
+        )
+    }
+    /// Follow the open bell and the centre of the drum's mouth. A positive
+    /// trail always moves back in time, including on the reverse rotor.
+    pub fn speaker(&self, i: usize, trail: f32) -> (Point, f64) {
+        let (radius, height, direction) = if i == 0 {
+            (0.193, 0.871, 1.)
+        } else {
+            (0.205, 0.281, -1.)
+        };
+        let joint = &self.model.parts[COVER + 1 + i];
+        let (s, c) = ((joint.value - direction * trail) * std::f32::consts::TAU).sin_cos();
+        let tip = add(joint.pivot, [radius * s, -radius * c, height], 1.);
+        let facing = s * self.lens.camera.0[1] + c * self.lens.camera.0[0];
+        (self.lens.project(tip), f64::from(facing))
     }
     pub fn key_front(&self, m: usize, n: u8) -> Point {
         let joint = &self.model.parts[key_id(m, n)];
@@ -482,7 +789,7 @@ impl ConsoleRig {
     }
     fn frame(&mut self) -> &mut [u32] {
         let pose = (self.lens.camera, self.xray);
-        if self.model.dirty.is_empty() && self.last_frame == Some(pose) {
+        if !self.model.dirty.contains(&true) && self.last_frame == Some(pose) {
             return &mut self.pixels;
         }
         self.last_frame = Some(pose);
@@ -490,16 +797,13 @@ impl ConsoleRig {
         if !self
             .gpu
             .as_mut()
-            .is_some_and(|g| g.draw(&mut self.model, &views, &mut self.pixels))
+            .is_some_and(|g| g.draw(&self.model, &views, &mut self.pixels, self.rows.clone()))
         {
             self.gpu = None;
-            self.depth.resize(WIDTH * HEIGHT, 0.);
-            studio::software(&self.model, &views, &mut self.pixels, &mut self.depth);
-            self.model.dirty = Range {
-                start: self.model.posed.len(),
-                end: 0,
-            };
+            self.pixels.truncate(software::W * software::H);
+            self.software.draw(&self.model, &views, &mut self.pixels);
         }
+        self.model.dirty.fill(false);
         &mut self.pixels
     }
 }
@@ -534,30 +838,37 @@ impl ConsoleRig {
             if (id == COVER && self.xray) || (id > COVER && !self.xray) {
                 continue;
             }
-            for face in self.model.indices[part.indices.clone()].as_chunks::<3>().0 {
-                let v = |i: usize| self.model.posed[face[i] as usize].xyz;
-                let (o, x, y) = (v(0), v(1), v(2));
-                let e = add(x, o, -1.);
-                let f = add(y, o, -1.);
-                let h = cross(dir, f);
-                let det = dot(e, h);
-                if det.abs() < 1e-10 {
+            let (origin, direction) = part.rest_ray(eye, dir);
+            let batches = self.model.indices[part.indices.clone()].chunks(PICK_BATCH);
+            for (bounds, batch) in part.batches.iter().zip(batches) {
+                if !bounds.intersects(origin, direction, nearest) {
                     continue;
                 }
-                let d = add(eye, o, -1.);
-                let u = dot(d, h) / det;
-                if !(0. ..=1.).contains(&u) {
-                    continue;
-                }
-                let q = cross(d, e);
-                let v = dot(dir, q) / det;
-                if v < 0. || u + v > 1. {
-                    continue;
-                }
-                let t = dot(f, q) / det;
-                if t > 0. && t < nearest {
-                    nearest = t;
-                    found = Some(id);
+                for face in batch.as_chunks::<3>().0 {
+                    let v = |i: usize| self.model.posed[face[i] as usize].xyz;
+                    let (o, x, y) = (v(0), v(1), v(2));
+                    let e = add(x, o, -1.);
+                    let f = add(y, o, -1.);
+                    let h = cross(dir, f);
+                    let det = dot(e, h);
+                    if det.abs() < 1e-10 {
+                        continue;
+                    }
+                    let d = add(eye, o, -1.);
+                    let u = dot(d, h) / det;
+                    if !(0. ..=1.).contains(&u) {
+                        continue;
+                    }
+                    let q = cross(d, e);
+                    let v = dot(dir, q) / det;
+                    if v < 0. || u + v > 1. {
+                        continue;
+                    }
+                    let t = dot(f, q) / det;
+                    if t > 0. && t < nearest {
+                        nearest = t;
+                        found = Some(id);
+                    }
                 }
             }
         }
@@ -580,9 +891,31 @@ impl ConsoleRig {
         }
     }
     pub unsafe fn draw(&mut self, g: Id, bounds: Rect) {
-        let (o, z) = crate::mac::ui::organ::fit(bounds);
-        let r = rect(o.x, o.y, W * z, H * z);
-        let ctx = canvas(self.frame(), WIDTH, HEIGHT);
+        let (o, z) = self.fit(bounds);
+        let rows = self.rows.clone();
+        let pixels = self.frame();
+        // Give Core Graphics only the valid portion of the image. The
+        // software renderer always returns its complete, smaller frame.
+        let (width, height, rows) = if pixels.len() == WIDTH * HEIGHT {
+            (WIDTH, HEIGHT, rows)
+        } else {
+            (software::W, software::H, 0..software::H)
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let dy = H * z / height as f64;
+        let r = rect(
+            o.x,
+            bounds.s.h - o.y - rows.end as f64 * dy,
+            W * z,
+            rows.len() as f64 * dy,
+        );
+        let ctx = canvas(
+            &mut pixels[rows.start * width..rows.end * width],
+            width,
+            rows.len(),
+        );
         let image = CGBitmapContextCreateImage(ctx);
         CGContextSaveGState(g);
         CGContextTranslateCTM(g, 0., bounds.s.h);

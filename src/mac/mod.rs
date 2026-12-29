@@ -133,10 +133,10 @@ impl Player {
         }
         Self {
             studio: Studio::new(rate, controls.levels()),
+            organ: console::PlayerOrgan::new(rate, controls.console.panel()),
             controls,
             piano: Instrument::new(rate, Quality::Live),
             sampler: grand::Grand::new(rate),
-            organ: console::PlayerOrgan::new(rate),
             selected: 0,
             mix: [1., 0., 0.],
             midi: Decoder::default(),

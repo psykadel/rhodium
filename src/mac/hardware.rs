@@ -719,9 +719,10 @@ pub fn test_callback() {
         player.render(&mut buf);
     }
     let motion = panel.controls.console.motion();
-    assert_eq!(motion.held, [1 << 24, 1 << 19, 1]);
+    assert_eq!(motion.held, [60, 55, 36].map(|n| 1u128 << (n - LOW)));
     assert!(motion.rotors[0].1 > 40. && motion.rotors[1].1 > 36.);
     assert!(buf.iter().any(|s| s.abs() > 0.001));
+    check_organ_keys(&mut player);
     assert_eq!(panel.controls.touch.count(), 1);
     console::SELECTED.store(false, Release);
     for _ in 0..8 {
@@ -730,6 +731,58 @@ pub fn test_callback() {
     assert_eq!(player.organ.engine.motion().held, [0; 3]);
     assert!(buf.iter().all(|&v| v == 0.));
     println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch, panic and organ routing verified. No audio device opened.");
+}
+
+// The engine tests exercise individual contacts. Check the complete path
+// from a MIDI channel through the player to the samples and the X-ray state.
+fn check_organ_keys(player: &mut Player) {
+    use std::time::Instant;
+    const FRAMES: usize = 64;
+    const HELD_BLOCKS: usize = 12;
+    const BLOCKS: usize = HELD_BLOCKS + 4;
+    let console = player.controls.console.clone();
+    let mut buf = [0.; 2 * FRAMES];
+    for preset in [settings::Preset::Dry, settings::Preset::Lush] {
+        console.recall(preset.organ());
+        let mut times = Vec::with_capacity(3 * KEYS * BLOCKS);
+        for ch in 0..3 {
+            for key in LOW..=HIGH {
+                // Clear the previous room tail so it cannot mask a silent key.
+                MIDI.push(0, &[0xb0, 120, 0]);
+                player.render(&mut buf);
+                assert!(buf.iter().all(|&x| x == 0.));
+                MIDI.push(0, &[0x90 | ch, key, 84]);
+                let mut peak = 0_f32;
+                for block in 0..BLOCKS {
+                    if block == HELD_BLOCKS {
+                        MIDI.push(0, &[0x80 | ch, key, 64]);
+                    }
+                    let start = Instant::now();
+                    player.render(&mut buf);
+                    times.push(start.elapsed());
+                    if block == 0 {
+                        let mut held = [0; 3];
+                        held[usize::from(ch)] = 1u128 << (key - LOW);
+                        assert_eq!(console.motion().held, held);
+                    }
+                    for sample in buf {
+                        assert!(sample.is_finite() && sample.abs() <= 1.);
+                        if block < HELD_BLOCKS {
+                            peak = peak.max(sample.abs());
+                        }
+                    }
+                }
+                assert!(peak > 0.001, "{preset:?}, part {ch}, silent key {key}");
+                assert_eq!(console.motion().held, [0; 3]);
+            }
+        }
+        times.sort_unstable();
+        println!(
+            "Hammond {preset:?}, {KEYS} keys on all three parts, {FRAMES} frames at 44.1 kHz, median {:?}, p99 {:?}",
+            times[times.len() / 2],
+            times[times.len() * 99 / 100]
+        );
+    }
 }
 
 // Manual host integration test. Only a temporary virtual MIDI source and
