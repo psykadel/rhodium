@@ -85,72 +85,61 @@ fn every_key_sounds_at_device_rates_and_panic_clears_the_returns() {
     }
 }
 
-// VCO2 sweeps briefly above VCO1 at the attack. Both remain in the
-// same register and move together once the short pitch envelope falls.
+// The sustained lines in the recording are two close, stable pitches.
+// A shared vibrato should only appear when the player moves the wheel.
 #[test]
-fn oscillators_share_the_wobble_but_only_one_scoops() {
+fn detuning_is_stable_from_attack_and_varies_between_cards() {
     for rate in [32000, 44100, 48000, 96000, 192000] {
         let mut synth = Synth::new(rate as f64);
-        synth.event(0, on(69));
-        let mut low = f32::MAX;
-        let mut high = f32::MIN;
-        let mut crossings = 0;
-        let mut rising = false;
-        for i in 0..rate * 2 {
-            let before = synth.cards[0].phase;
+        for ch in 0..8 {
+            synth.event(ch, on(69));
+        }
+        let mut spreads = [0.; 8];
+        for i in 0..rate / 2 {
+            let before = synth.cards.each_ref().map(|card| card.phase);
             synth.sample();
-            let after = synth.cards[0].phase;
-            let hz = |j: usize| (after[j] - before[j]).rem_euclid(1.) * rate as f32;
-            let spread = 1200. * (hz(1) / hz(0)).log2();
-            if i == rate / 100 {
-                assert!((100.0..115.).contains(&spread));
+            if i % (rate / 500) != 0 {
+                continue;
             }
-            if i == rate / 20 {
-                assert!((21.0..32.).contains(&spread));
-            }
-            if i > rate / 4 {
-                assert!((6.8..7.5).contains(&spread));
-            }
-            let first = hz(0);
-            low = low.min(first);
-            high = high.max(first);
-            if first > 440. && !rising {
-                crossings += 1;
-                rising = true;
-            } else if first < 439.5 {
-                rising = false;
+            for (j, card) in synth.cards.iter().enumerate() {
+                let hz = |k: usize| (card.phase[k] - before[j][k]).rem_euclid(1.) * rate as f32;
+                assert!((439.4..441.1).contains(&hz(0)));
+                let cents = 1200. * (hz(1) / hz(0)).log2();
+                assert!((14.0..21.5).contains(&cents));
+                if i == 0 {
+                    spreads[j] = cents;
+                } else {
+                    assert!((cents - spreads[j]).abs() < 0.15);
+                }
             }
         }
-        assert_eq!(crossings, 4);
-        assert!((437.5..438.2).contains(&low) && (441.7..442.4).contains(&high));
-        synth.event(0, off(69));
-        for _ in 0..rate / 48 {
+        assert!(spreads.iter().any(|&v| v < 15.));
+        assert!(spreads.iter().any(|&v| v > 20.));
+        synth.event(0, Event::Control(1, 127));
+        let mut peak = 0f32;
+        for _ in 0..rate / 4 {
             synth.sample();
+            peak = peak.max((synth.pitch_scale - 1.).abs());
         }
-        assert!((0.34..0.41).contains(&synth.cards[0].amp.level));
-        for _ in 0..rate * 2 {
-            synth.sample();
-        }
-        assert!(synth.sample().iter().all(|v| v.abs() < 0.0001));
+        assert!(peak > 0.014);
     }
 }
 
-// Relative power in the top end of held OB-Xd notes. Sum Hann-windowed
-// frames of the actual output so oscillator beating is averaged out.
+// Measure the rendered stereo output in the same bands as the reference.
+// Average windows to account for beating and the free-running oscillators.
 #[test]
-fn sustained_brass_keeps_the_measured_high_harmonics() {
+fn sustained_brass_has_a_strong_midrange_and_a_rounded_top() {
     const N: usize = 8192;
     let transform = Transform::new(N, false);
     let mut frame = vec![[0.; 2]; N];
-    let mut synth = Synth::new(48000.);
-    for (note, target_db) in [(55, -17.42), (64, -14.56), (79, -10.86)] {
-        synth.event(0, on(note));
-        for _ in 0..14400 {
-            synth.sample();
+    for rate in [44100, 48000, 96000] {
+        let mut synth = Synth::new(rate as f64);
+        for key in [24, 36, 67, 71, 74] {
+            synth.event(0, on(key));
         }
         let mut total = 0.;
-        let mut top = 0.;
-        for _ in 0..10 {
+        let mut bands = [0.; 3];
+        for _ in 0..(rate / N + 1) {
             for i in 0..N {
                 let [l, r] = synth.sample();
                 let window = 1. - (TAU * i as f32 / N as f32).cos();
@@ -160,15 +149,53 @@ fn sustained_brass_keeps_the_measured_high_harmonics() {
             for (i, [re, im]) in frame[..N / 2].iter().enumerate() {
                 let power = re * re + im * im;
                 total += power;
-                if i * 48000 > N * 4000 {
-                    top += power;
+                match i * rate / N {
+                    1500..4200 => bands[0] += power,
+                    4200..7200 => bands[1] += power,
+                    7200..10500 => bands[2] += power,
+                    _ => {}
                 }
             }
         }
-        let db = 10. * (top / total).log10();
-        assert!((db - target_db).abs() < 2.5, "MIDI {note}: {db} dB");
-        synth.clear();
+        let measured = bands.map(|power| 10. * (power / total).log10());
+        for (db, target) in measured.into_iter().zip([-6.5, -14.9, -23.6]) {
+            assert!((db - target).abs() < 2.8, "{rate} Hz: {measured:?}");
+        }
     }
+}
+
+#[test]
+fn direct_sound_stops_quickly_and_room_decays_after_key_up() {
+    let mut synth = Synth::new(48000.);
+    let keys = [31, 43, 60, 62, 67];
+    let power = |s: &mut Synth, frames: usize| {
+        (0..frames)
+            .map(|_| {
+                let [l, r] = s.sample();
+                (l + r).powi(2)
+            })
+            .sum::<f32>()
+            / frames as f32
+    };
+    for n in keys {
+        synth.event(0, on(n));
+    }
+    power(&mut synth, 480);
+    assert_eq!(synth.cards[0].amp, 1.);
+    let held = power(&mut synth, 48000);
+    for n in keys {
+        synth.event(0, off(n));
+    }
+    let mut db = [0.; 10];
+    for level in &mut db {
+        *level = 10. * (power(&mut synth, 4800) / held).log10();
+        assert!(synth.cards[0].amp < 0.00001);
+    }
+    assert!((-19. ..-9.).contains(&db[1]), "{db:?}");
+    assert!((-30. ..-21.).contains(&db[5]), "{db:?}");
+    assert!((-47. ..-33.).contains(&db[9]), "{db:?}");
+    synth.clear();
+    assert_eq!(synth.sample(), [0.; 2]);
 }
 
 #[test]

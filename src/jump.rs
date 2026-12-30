@@ -1,10 +1,6 @@
 //! An eight-card brass patch. All pitches share the same panel settings,
 //! but each card has its own tuning, envelope timing and pan.
-use crate::{
-    midi::Event,
-    studio::{Ambience, Room},
-    HIGH, KEYS, LOW,
-};
+use crate::{midi::Event, studio::BrassRoom, HIGH, KEYS, LOW};
 use std::f32::consts::{PI, TAU};
 mod fft;
 use fft::Transform;
@@ -20,9 +16,32 @@ struct Ramp {
     bent: Wave,
 }
 
-// Each key has its own Fourier series. The partials of a low note
-// see a different filter gain than the same partials of a high note.
-// No trigonometry or table construction on the audio thread.
+// Measured response relative to the harmonics of a saw. Two broad
+// bands shape the midrange. Two low-pass sections roll off the top.
+// Evaluate the complex response at device open, once per partial.
+fn response(f: f32) -> [f32; 2] {
+    let mut h = [1., 0.];
+    let mut section = |[nr, ni]: [f32; 2], [dr, di]: [f32; 2]| {
+        let scale = 1. / (dr * dr + di * di);
+        let a = (nr * dr + ni * di) * scale;
+        let b = (ni * dr - nr * di) * scale;
+        h = [h[0] * a - h[1] * b, h[0] * b + h[1] * a];
+    };
+    for (center, q, db) in [(975., 1.35, -4.0), (2870., 0.68, 4.6)] {
+        let g = 10f32.powf(db / 40.);
+        let r = f / center;
+        let re = 1. - r * r;
+        section([re, r * g / q], [re, r / (g * q)]);
+    }
+    let r = f / 8950.;
+    for _ in 0..2 {
+        section([1., 0.], [1. - r * r, std::f32::consts::SQRT_2 * r]);
+    }
+    h
+}
+
+// Each key has its own Fourier series. Fold the voicing into the
+// wavetable so none of the filter design runs on the audio thread.
 fn ramps(rate: f32) -> Vec<Ramp> {
     let transform = Transform::new(PERIOD, true);
     let mut spectrum = vec![[0.; 2]; PERIOD];
@@ -34,21 +53,17 @@ fn ramps(rate: f32) -> Vec<Ramp> {
     let mut tables = Vec::with_capacity(KEYS);
     for i in 0..KEYS {
         let hz = pitch(i);
+        // Reduce the weight of low held octaves under right-hand chords.
+        let trim = 0.77 + 0.23 * ((hz - 65.) / 130.).clamp(0., 1.);
         spectrum.fill([0.; 2]);
         let count = |limit: f32| ((limit * rate).min(21000.) / hz) as usize;
         let top = count(0.45);
         for h in 1..=top {
-            // Both saws run through the same nearly open two-pole filter.
-            // Its response was fitted at 48 kHz. Apply its complex gain
-            // here so that the voicing stays constant at other device rates.
-            let f = hz * h as f32;
-            let r = (PI * f / 48000.).tan() / (PI * 19150. / 48000.).tan();
-            let re = 1. - r * r;
-            let im = r / 0.554;
-            let gain = -2. / (PI * h as f32 * (re * re + im * im));
+            let [re, im] = response(hz * h as f32);
+            let gain = -2. * trim / (PI * h as f32);
             // The real part of the inverse transform gives the sum
             // of cosines and sines. A saw starts with sine terms only.
-            spectrum[transform.index(h)] = [-gain * im, -gain * re];
+            spectrum[transform.index(h)] = [gain * im, -gain * re];
         }
         full.copy_from_slice(&spectrum);
         for h in count(0.40) + 1..=top {
@@ -70,44 +85,6 @@ fn saw(w: &Wave, phase: f32) -> f32 {
     let at = phase * PERIOD as f32;
     let i = at as usize;
     w[i] + (w[i + 1] - w[i]) * (at - i as f32)
-}
-
-// Rise towards a supply rail just above the peak. The pitch envelope
-// falls immediately after the peak, while the amplifier holds at full level.
-struct Envelope {
-    level: f32,
-    attack: f32,
-    decay: f32,
-    attacking: bool,
-}
-impl Envelope {
-    fn new(rate: f32, rise: f32, decay: f32) -> Self {
-        Self {
-            level: 0.,
-            attack: 1. - (-11f32.ln() / (rate * rise)).exp(),
-            decay: (-1. / (rate * decay)).exp(),
-            attacking: false,
-        }
-    }
-    fn trigger(&mut self) {
-        self.attacking = true;
-        self.level = 0.;
-    }
-    fn tick(&mut self, gate: bool, hold: bool) -> f32 {
-        if gate && self.attacking {
-            self.level += self.attack * (1.1 - self.level);
-            if self.level >= 1. {
-                self.level = 1.;
-                self.attacking = false;
-            }
-        } else if !gate || !hold {
-            self.level *= self.decay;
-            if self.level < 1e-7 {
-                self.level = 0.;
-            }
-        }
-        self.level
-    }
 }
 
 // Slow quadrature oscillator. Use a double precision phase pair so
@@ -143,20 +120,29 @@ struct Card {
     phase: [f32; 2],
     tune: [f32; 2],
     step: [f32; 2],
-    amp: Envelope,
-    scoop: Envelope,
+    amp: f32,
+    attack: f32,
+    release: f32,
     residual: f32,
     last: f32,
 }
 impl Card {
     fn new(i: usize, rate: f32) -> Self {
-        // Alternate left and right like the OB-Xd bank, with less
-        // separation so that single notes still sit in both speakers.
-        let pan: f32 = [-0.64, 0.68, -0.56, 0.60, -0.68, 0.56, -0.60, 0.64][i];
-        let cents = [-0.2, 0.1, 0.35, -0.15, 0.25, -0.3, 0.1, -0.15][i];
-        let spread = [7.15, 6.98, 7.36, 7.28, 7.05, 7.20, 7.11, 7.07][i];
+        // Both oscillators sound in the same register. Stable pitch
+        // differences between cards give each note its own beat rate.
+        let pan: f32 = [-0.26, 0.22, -0.15, 0.21, -0.23, 0.16, -0.18, 0.23][i];
+        let cents = [
+            [-1.4, 19.3],
+            [1.7, 16.3],
+            [3.3, 19.7],
+            [2.8, 18.7],
+            [2.9, 19.1],
+            [3.4, 19.8],
+            [2.1, 16.5],
+            [2.5, 19.5],
+        ][i];
         let tolerance = [1.03, 0.96, 1.07, 1., 0.97, 1.02, 0.94, 1.01][i];
-        let tune = [cents, cents + spread].map(|v| 2.0f32.powf(v / 1200.) / rate);
+        let tune = cents.map(|v| 2.0f32.powf(v / 1200.) / rate);
         Self {
             key: 0,
             owner: 0,
@@ -170,8 +156,9 @@ impl Card {
             ],
             tune,
             step: tune.map(|v| 220. * v),
-            amp: Envelope::new(rate * tolerance, 0.0155, 0.02095),
-            scoop: Envelope::new(rate * tolerance, 0.010, 0.02335),
+            amp: 0.,
+            attack: 1. - (-11f32.ln() / (rate * tolerance * 0.006)).exp(),
+            release: (-1. / (rate * tolerance * 0.007)).exp(),
             residual: 0.,
             last: 0.,
         }
@@ -184,40 +171,39 @@ impl Card {
         self.serial = serial;
         let hz = pitch(key);
         self.step = self.tune.map(|v| hz * v);
-        self.amp.trigger();
-        self.scoop.trigger();
+        self.amp = 0.;
         // Keep the outgoing voltage continuous on a stolen voice.
         self.residual = self.last;
     }
     fn sample(&mut self, waves: &[Ramp], pitch_scale: f32, fade: f32) -> f32 {
-        // The filter envelope bends only VCO 2. Its initial separation
-        // collapses into a slow beat between two full-level fundamentals.
-        let sweep = self.scoop.tick(self.gated, false);
-        let bend = 1. + 0.0608 * sweep; // 102 cents at the peak
-        let speeds = [pitch_scale, pitch_scale * bend];
-        for (osc, p) in self.phase.iter_mut().enumerate() {
-            *p += self.step[osc] * speeds[osc];
+        for (p, step) in self.phase.iter_mut().zip(self.step) {
+            *p += step * pitch_scale;
             if *p >= 1. {
                 *p -= 1.;
             }
         }
-        if !self.gated && self.amp.level < 1e-6 && self.residual.abs() < 1e-6 {
+        if !self.gated && self.amp < 1e-6 && self.residual.abs() < 1e-6 {
             self.last = 0.;
             return 0.;
         }
         let wave = &waves[self.key];
         // Fade only the highest partials as a rising bend approaches
         // Nyquist. The two tables share every lower partial and phase.
-        let osc = |i: usize| {
-            let full = saw(&wave.full, self.phase[i]);
-            if speeds[i] <= 1.07 {
+        let osc = |phase| {
+            let full = saw(&wave.full, phase);
+            if pitch_scale <= 1.06 {
                 return full;
             }
-            let bent = saw(&wave.bent, self.phase[i]);
-            full + (bent - full) * ((speeds[i] - 1.07) / 0.03).min(1.)
+            let bent = saw(&wave.bent, phase);
+            full + (bent - full) * ((pitch_scale - 1.06) / 0.03).min(1.)
         };
-        let mixer = 0.5 * (osc(0) + osc(1));
-        self.last = mixer * self.amp.tick(self.gated, true) + self.residual;
+        let mixer = 0.5 * (osc(self.phase[0]) + osc(self.phase[1]));
+        if self.gated {
+            self.amp = (self.amp + self.attack * (1.1 - self.amp)).min(1.);
+        } else {
+            self.amp *= self.release;
+        }
+        self.last = mixer * self.amp + self.residual;
         self.residual *= fade;
         if self.residual.abs() < 1e-7 {
             self.residual = 0.;
@@ -231,7 +217,6 @@ pub struct Synth {
     serial: u64,
     sustain: bool,
     waves: Vec<Ramp>,
-    motion: Lfo,
     vibrato: Lfo,
     wheel: f32,
     bend: f32,
@@ -240,19 +225,17 @@ pub struct Synth {
     fade: f32,
     dc: [f32; 2],
     coupling: f32,
-    room: Ambience,
+    room: BrassRoom,
 }
 impl Synth {
     pub fn new(rate: f64) -> Self {
-        let mut room = Ambience::new(rate);
-        room.set(Room::Recital, 380);
+        let room = BrassRoom::new(rate);
         let rate = rate as f32;
         Self {
             cards: std::array::from_fn(|i| Card::new(i, rate)),
             serial: 0,
             sustain: false,
             waves: ramps(rate),
-            motion: Lfo::new(rate, 1.752, 0.),
             vibrato: Lfo::new(rate, 5.55, 0.),
             wheel: 0.,
             bend: 1.,
@@ -260,7 +243,7 @@ impl Synth {
             slew: 1. - (-1. / (0.001 * rate)).exp(),
             fade: (-1. / (0.00065 * rate)).exp(),
             dc: [0.; 2],
-            coupling: 1. - (-TAU * 12. / rate).exp(),
+            coupling: 1. - (-TAU * 22. / rate).exp(),
             room,
         }
     }
@@ -268,7 +251,7 @@ impl Synth {
         for c in &mut self.cards {
             c.held = false;
             c.gated = false;
-            c.amp.level = 0.;
+            c.amp = 0.;
             c.last = 0.;
             c.residual = 0.;
         }
@@ -306,12 +289,12 @@ impl Synth {
                             4
                         } else if c.gated {
                             3
-                        } else if c.amp.level > 0.0001 {
+                        } else if c.amp > 0.0001 {
                             2
                         } else {
                             1
                         };
-                        let quiet = if group == 2 { c.amp.level.to_bits() } else { 0 };
+                        let quiet = if group == 2 { c.amp.to_bits() } else { 0 };
                         (group, quiet, c.serial)
                     })
                     .unwrap();
@@ -349,11 +332,9 @@ impl Synth {
     pub fn sample(&mut self) -> [f32; 2] {
         self.pitch_scale +=
             self.slew * (self.bend + self.wheel * self.vibrato.tick() - self.pitch_scale);
-        // Common pitch motion, independent of additional CC1 vibrato.
-        let scale = self.pitch_scale * (1. + 0.0048 * self.motion.tick());
         let mut mix = [0.; 2];
         for c in &mut self.cards {
-            let v = c.sample(&self.waves, scale, self.fade);
+            let v = c.sample(&self.waves, self.pitch_scale, self.fade);
             for (x, p) in mix.iter_mut().zip(c.pan) {
                 *x += v * p;
             }
@@ -366,7 +347,7 @@ impl Synth {
             }
             *x -= *dc;
         }
-        let dry = mix.map(|x| x * 0.061);
+        let dry = mix.map(|x| x * 0.052);
         self.room.process(dry).map(|x| x / (1. + x * x).sqrt())
     }
 }

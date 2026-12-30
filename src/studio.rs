@@ -10,6 +10,7 @@ mod preamp;
 mod space;
 mod vibe;
 use preamp::Preamp;
+pub(crate) use space::BrassRoom;
 pub use space::{Ambience, Room};
 use space::{Echo, Reverb};
 use vibe::Vibe;

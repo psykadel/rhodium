@@ -165,7 +165,9 @@ struct Venue {
 
 impl Venue {
     fn new(rate: f64, room: Room) -> Self {
-        let d = room.design();
+        Self::from_design(rate, room.design())
+    }
+    fn from_design(rate: f64, d: Design) -> Self {
         let s = d.scale;
         let mut longest = 0;
         let taps = [-1., 1.].map(|ear| {
@@ -239,6 +241,49 @@ impl Venue {
             early[0] + self.late * field[6],
             early[1] + self.late * field[11],
         ]
+    }
+}
+
+/// Fixed brass return. The recorded release loses the direct sound
+/// quickly, then the midrange fades about 30 dB per second. Keep the
+/// early reflections lower than in the piano rooms.
+pub(crate) struct BrassRoom {
+    venue: Venue,
+    tail: usize,
+    limit: usize,
+}
+impl BrassRoom {
+    pub fn new(rate: f64) -> Self {
+        let design = Design {
+            decay: [1.50, 2.05, 1.43],
+            scale: 1.27,
+            early: 0.145,
+            late: 0.48,
+            ..Room::Recital.design()
+        };
+        Self {
+            venue: Venue::from_design(rate, design),
+            tail: 0,
+            limit: (rate * 5.) as usize,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.venue.clear();
+        self.tail = 0;
+    }
+    pub fn process(&mut self, dry: [f32; 2]) -> [f32; 2] {
+        if dry != [0.; 2] {
+            self.tail = self.limit;
+        } else if self.tail <= 1 {
+            if self.tail == 1 {
+                self.reset();
+            }
+            return dry;
+        } else {
+            self.tail -= 1;
+        }
+        let wet = self.venue.process(dry.map(f64::from));
+        [dry[0] + wet[0] as f32, dry[1] + wet[1] as f32]
     }
 }
 

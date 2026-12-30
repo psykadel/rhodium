@@ -2,39 +2,29 @@
 
 ![A live chord traces a cyan ridge that fades to violet and pink against a striped sunset](../art/screenshots/jump.png)
 
-Type **JUMP** in the Mac window. Hold a chord and listen for a brief pitch sweep settling into slow beating. The cyan line follows the actual stereo output folded to mono, with bass on the left. Each row behind it represents 25 ms of history. **Esc** returns to the previous instrument.
+Type **JUMP** in the Mac window. Hold a chord and listen for the beating between two saw waves. Release it to hear the room decay. The cyan line follows the stereo output folded to mono, with bass on the left. Each row behind it represents 25 ms of history. **Esc** returns to the previous instrument.
 
-## Reference
+## Fitting the recorded instrument
 
-We rendered isolated test tones with the [KVR Brass Synths Jump preset](https://github.com/zynthian/zynthian-data/blob/2975b5ef01b516875a75d3cfdb208646b511a930/presets/lv2/Obxd_003-KVR_Brass_Synths.presets.lv2/003-KVR_Brass_Synths_Jump.ttl) in the [Web Audio Modules build of OB-Xd](https://github.com/webaudiomodules/wam-examples/tree/2179e50cf7bbc1f038a6e423651d9915505621f8/packages/obxd). The measurements below describe that independently programmed preset. We had no isolated studio track or hardware patch dump for the recording.
+The target was a 30-second keyboard performance supplied for calibration. The analysis track was mono at 24 kHz. We matched pitch, harmonic balance and decay within that recording. Stereo placement is a design choice. The recording, rendered comparisons and transcription are excluded from the app and repository.
 
-The first Rhodium version used an octave pair and a four-pole filter that closed substantially after the attack. In the reference, both oscillators contribute to the fundamental and the upper harmonics remain bright. The most pronounced movement at the start of a note is in the second oscillator’s pitch.
+The [previous patch](https://github.com/psykadel/rhodium/blob/ace4811/validation/JUMP.md) followed the KVR OB-Xd preset. That preset bends the second oscillator on each attack, moves both pitches together at 1.75 Hz and settles to a separation of about seven cents. In the recording the pitch pairs were steadier and farther apart.
 
-## Fitting the patch
+- **Tuning.** We measured separate harmonic peaks in held chords around 3.6, 10.8, 13.5, 25 and 28 seconds. For each note we excluded partials that overlapped other upper notes and converted peak positions to cents relative to A440 tuning. Across eight voices, the first oscillator sits between −1.4 and +3.4 cents and the second between +16.3 and +19.8 cents. The resulting separation is about 14–21 cents. Both oscillators run freely at the same octave. CC1 adds vibrato.
+- **Tone.** We fitted the spectral balance of sustained chords against the output of the old synth. A broad cut near 975 Hz and lift near 2.87 kHz give the middle register its bite. Two low-pass sections roll off the top near 9 kHz. The oscillator tables include the complex gain at each harmonic. Higher bends crossfade to a second table with fewer harmonics to avoid aliasing.
+- **Attack and release.** The direct sound reaches full level in about 6 ms and releases with a 7 ms time constant. The final chord around 29 seconds drops quickly, then decays by roughly 30 dB per second in the midrange. A dedicated room return uses quiet early reflections and a longer diffuse tail. The measured level 500–550 ms after release was about 26 dB below the held sound. The previous patch was 36 dB down and the revision about 25 dB down.
 
-At 48 kHz, we muted each oscillator in turn and disabled the pitch modulation paths separately. We measured the phase of the fundamental to estimate tuning and modulation, its amplitude for the envelopes, and the levels of the harmonics relative to a sawtooth for the filter. The reference sounded one octave below its MIDI input, so we sent it notes 12 semitones higher to keep Rhodium at concert pitch.
+Rhodium generates each note in Rust. It supports MIDI 21–108, eight voices, pitch bend ±2 semitones and CC64 sustain. Key velocity acts as a gate. **Z** and **X** shift the Mac keys by up to three octaves in either direction.
 
-| Stage | Setting in Rhodium |
-| --- | --- |
-| Oscillators | Two free-running saws at equal level, about 7.15 cents apart. Eight rotating voices vary slightly in pitch and timing. |
-| Pitch envelope | The second oscillator climbs about 102 cents above its resting pitch in 10 ms, then falls with a 23.35 ms time constant. |
-| Shared motion | A 1.752 Hz sine moves both oscillators about ±8.3 cents. CC1 adds faster vibrato. |
-| Filter | Two-pole response fitted at 19.15 kHz with Q 0.554 at 48 kHz. Each note’s wavetable includes the filter gain and phase at each partial. A second table fades out the highest partials on upward bends. |
-| Amplifier | 15.5 ms attack, full sustain and a 20.95 ms release time constant. Velocity acts as a gate. |
-| Stereo | Alternating pan positions with less separation than the preset. The Recital room adds a short return. The first version’s chorus and delay are off. |
+## Comparison
 
-Rhodium generates every note in Rust. It ships no OB-Xd code, preset files or reference audio. MIDI 21–108, ±2 semitones of pitch bend and CC64 sustain are supported. **Z** and **X** move the Mac keys by up to three octaves in either direction.
+For a separate check, we measured 15 short attacks in three parts of the performance. Each comparison used the same held bass octave and upper chord as the corresponding excerpt. We repeated each voicing with eight different oscillator starting positions to account for free-running phase.
 
-## Independent check
-
-After fitting, we tested ten additional pitches (MIDI 41, 49, 53, 58, 62, 67, 71, 75, 81 and 86). Each note played for two seconds with one second of release. We measured the mono sum with a Hann window up to 16 kHz. Lower values mean the harmonic balance was closer to the OB-Xd reference.
-
-| Mean absolute difference | First version | Revised |
+| Mean absolute difference in relative band levels | Previous | Revised |
 | --- | ---: | ---: |
-| Attack, first 100 ms | 3.76 dB | 2.01 dB |
-| Sustain, 300–1,950 ms | 7.87 dB | 1.39 dB |
-| Sustained energy above 4 kHz | 15.74 dB | 1.39 dB |
+| First 60 ms | 3.16 dB | 2.46 dB |
+| 60–195 ms | 3.36 dB | 2.10 dB |
 
-We normalized each window by its total power and compared the first three harmonics separately, then groups 4–5, 6–8, 9–13, 14–24 and 25–40. We included bands within 40 dB of the reference’s total power. This check measures spectral balance. It does not score the stereo image, room or resemblance to the record.
+Both versions were rendered at 48 kHz, summed to mono and resampled to 24 kHz. For each time window we applied a Hann window and an 8,192-point FFT. We divided each band's power by the sum across the measured bands, converted to dB, then averaged the absolute differences over bands, attacks and oscillator starts. Band edges in Hz were 20, 110, 230, 480, 900, 1,500, 2,200, 3,000, 4,200, 5,600, 7,200, 9,200 and 10,900. The numbers describe spectral balance. Timing, phase and the player’s articulation also affect the perceived match.
 
-Run `cargo test --release --lib jump::` for regression checks on oscillator motion, upper harmonics, release, note ownership, voice stealing, all 88 keys, the spectrum and its return to idle. On the [Hammond calibration passage](HAMMOND.md) the revision measured −25.0 LUFS, between Rhodes Lush at −23.2 and Hammond Lush at −26.1.
+Run `cargo test --release --lib jump::` for regression checks on tuning, modulation, high harmonics, release, note ownership, voice stealing, all 88 keys and the display. On the [Hammond calibration passage](HAMMOND.md) the revised synth measured −25.4 LUFS, between Rhodes Lush at −23.2 and Hammond Lush at −26.1.

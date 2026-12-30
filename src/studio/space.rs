@@ -382,4 +382,5 @@ impl Reverb {
 }
 
 mod ambience;
+pub(crate) use ambience::BrassRoom;
 pub use ambience::{Ambience, Room};
