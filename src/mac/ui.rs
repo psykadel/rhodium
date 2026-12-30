@@ -119,6 +119,7 @@ macro_rules! send {($($t:tt)*)=>{msg!((),$($t)*)}}
 macro_rules! obj {($($t:tt)*)=>{msg!(Id,$($t)*)}}
 mod organ;
 mod paint;
+mod secret;
 mod stage;
 use stage::Rig;
 unsafe fn ns(s: &str) -> Id {
@@ -249,6 +250,8 @@ impl PanelLayout {
 }
 struct State {
     stage: Option<Rig>,
+    code: secret::Code,
+    scope: Option<rhodium::jump::display::Display>,
     display_linked: bool,
     display_frames: u64,
     last_display: Option<Instant>,
@@ -274,8 +277,8 @@ struct State {
     key: Option<(u8, u8)>,
     console_rig: Option<stage::ConsoleRig>,
     organ_detail: Option<organ::Detail>,
-    typed_channel: [u8; 13],
-    typed: [bool; 13],
+    typed: [Option<(u8, u8)>; 13],
+    jump_octave: i8,
     last: Instant,
     beat: u64,
     seen: Instant,
@@ -284,6 +287,8 @@ impl State {
     fn new() -> Self {
         Self {
             stage: None,
+            code: Default::default(),
+            scope: None,
             display_linked: false,
             display_frames: 0,
             last_display: None,
@@ -309,16 +314,17 @@ impl State {
             key: None,
             console_rig: None,
             organ_detail: None,
-            typed_channel: [0; 13],
-            typed: [false; 13],
+            typed: [None; 13],
+            jump_octave: 0,
             last: Instant::now() - Duration::from_secs(5),
             beat: 0,
             seen: Instant::now(),
         }
     }
     fn close(&mut self) {
+        self.code = Default::default();
         self.key = None;
-        self.typed.fill(false);
+        self.typed.fill(None);
         self.session = None;
         self.stop_drag();
         self.panel.controls.console.publish(rhodium::organ::Motion {
@@ -328,12 +334,18 @@ impl State {
         self.panel.checkpoint();
         self.panel.connect(None);
         self.beat = 0;
+        // A temporary synth session can also end on either silent page.
+        match self.page {
+            Page::Local => self.status = "Local · Rhodium is silent".into(),
+            Page::Library => self.status = "Waiting for piano sounds".into(),
+            _ => {}
+        }
     }
     fn open(&mut self) -> Result<()> {
         if self.sleeping {
             return Ok(());
         }
-        if !self.page.playable() {
+        if !self.page.playable() && self.scope.is_none() {
             return Ok(());
         }
         let Route {
@@ -424,7 +436,9 @@ impl State {
                 return true;
             }
         }
-        redraw |= self.update_task();
+        if self.scope.is_none() {
+            redraw |= self.update_task();
+        }
         let old = self.alpha;
         let show = self.last_input.elapsed().as_secs_f64() < 2.25;
         self.alpha = if show {
@@ -442,6 +456,9 @@ impl State {
         redraw
     }
     fn animate(&mut self, presentation: Option<f64>) -> bool {
+        if let Some(scope) = &mut self.scope {
+            return !self.sleeping && scope.update(&self.panel.controls.spectrum);
+        }
         if !self.sleeping && self.page != Page::Library {
             if self.page == Page::Organ {
                 let console = &self.panel.controls.console;
@@ -474,6 +491,7 @@ impl State {
         self.drag = None;
     }
     fn release_input(&mut self) {
+        self.code = Default::default();
         self.lift();
         self.untype();
         self.stop_drag();
@@ -489,7 +507,6 @@ impl State {
         if let Some(rig) = &mut self.stage {
             rig.idle();
         }
-        self.status = "Local · Rhodium is silent".into();
     }
     fn choose(&mut self, grand_piano: bool) {
         self.release_input();
@@ -497,7 +514,6 @@ impl State {
         if grand_piano && grand::BANK.get().is_none() {
             self.page = Page::Library;
             self.close();
-            self.status = "Waiting for piano sounds".into();
             if self.task.is_none() && self.error.is_none() && install::installed() {
                 self.begin(false);
             }
@@ -586,34 +602,35 @@ impl State {
         else {
             return false;
         };
-        if self.typed[i] != pressed
-            && (!pressed || (self.page.playable() && self.input == Input::Keyboard))
-        {
-            self.typed[i] = pressed;
-            if pressed {
-                self.typed_channel[i] = if self.page == Page::Organ {
+        if !pressed {
+            if let Some((ch, n)) = self.typed[i].take() {
+                queue.push(0, &[0x80 + ch, n, 64]);
+            }
+        } else if self.typed[i].is_none() {
+            let (ch, root) = if self.scope.is_some() {
+                // Separate owners let the two ends of the keyboard
+                // overlap when changing octave with a key held.
+                (i as u8 + 1, (60 + 12 * self.jump_octave) as u8)
+            } else if self.page.playable() && self.input == Input::Keyboard {
+                let ch = if self.page == Page::Organ {
                     3 + self.panel.controls.console.get(rhodium::organ::FOCUS)
                 } else {
                     0
                 };
-            }
-            let ch = self.typed_channel[i];
-            let note = if ch == 5 { 36 } else { 60 } + i as u8;
-            let event = if pressed {
-                [144 + ch, note, 84]
+                (ch, if ch == 5 { 36 } else { 60 })
             } else {
-                [128 + ch, note, 64]
+                return true;
             };
-            queue.push(0, &event);
+            let n = root + i as u8;
+            self.typed[i] = Some((ch, n));
+            queue.push(0, &[0x90 + ch, n, 84]);
         }
         true
     }
     fn untype(&mut self) {
-        for (i, down) in self.typed.iter_mut().enumerate() {
-            if *down {
-                let ch = self.typed_channel[i];
-                MOUSE.push(0, &[128 + ch, if ch == 5 { 36 } else { 60 } + i as u8, 64]);
-                *down = false;
+        for key in &mut self.typed {
+            if let Some((ch, n)) = key.take() {
+                MOUSE.push(0, &[0x80 + ch, n, 64]);
             }
         }
     }
@@ -851,6 +868,10 @@ extern "C" fn draw(v: Id, _: Id, _rect: Rect) {
         let bounds = msg!(Rect, v, "bounds");
         STATE.with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
+                if let Some(scope) = &mut s.scope {
+                    stage::draw_scope(g, bounds, scope);
+                    return;
+                }
                 if s.page == Page::Organ {
                     paint::draw_organ(g, bounds, &mut s);
                 } else if s.page != Page::Library {
@@ -871,6 +892,15 @@ extern "C" fn mouse(v: Id, action: Id, e: Id) {
         let p = msg!(Point,v,"convertPoint:fromView:",Point=>pos,Id=>null_mut());
         let b = msg!(Rect, v, "bounds");
         STATE.with_borrow_mut(|s| {
+            if s.scope.is_some() {
+                if action == sel!("mouseUp:") {
+                    s.lift()
+                } else if action == sel!("mouseDown:") || action == sel!("mouseDragged:") {
+                    let key = (p.x / b.s.w * 48.).clamp(0., 48.).round() as u8;
+                    s.press(36 + key);
+                }
+                return;
+            }
             s.reveal();
             s.cursor = p;
             if action == sel!("mouseMoved:") {
@@ -938,7 +968,22 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
             if action == sel!("keyDown:") || action == sel!("keyUp:") {
                 let key = msg!(u16, e, "keyCode");
                 let pressed = action == sel!("keyDown:");
-                if s.play_key(key, pressed, &MOUSE) || !pressed {
+                if pressed {
+                    if msg!(bool, e, "isARepeat") {
+                        return;
+                    }
+                    let flags = msg!(usize, e, "modifierFlags");
+                    let text = obj!(e, "charactersIgnoringModifiers");
+                    // Allow Shift and Caps Lock. Command, Option and
+                    // Control shortcuts never contribute to the code.
+                    let letter = if flags & (0b111 << 18) == 0 && msg!(usize, text, "length") == 1 {
+                        msg!(u16, text, "characterAtIndex:", usize => 0)
+                    } else { 0 };
+                    if s.secret_key(key, letter) {
+                        return;
+                    }
+                }
+                if s.play_key(key, pressed, &MOUSE) || !pressed || s.scope.is_some() {
                     return;
                 }
                 match key {
@@ -947,11 +992,9 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
                     20 => s.local(),
                     21 => s.select_organ(),
                     49 if s.page == Page::Organ => {
-                        if !msg!(bool, e, "isARepeat") {
-                            let c = &s.panel.controls.console;
-                            let i = rhodium::organ::FAST;
-                            c.speed(1 - c.get(i));
-                        }
+                        let c = &s.panel.controls.console;
+                        let i = rhodium::organ::FAST;
+                        c.speed(1 - c.get(i));
                     },
                     53 if s.settings => {
                         s.stop_drag();
@@ -968,6 +1011,10 @@ extern "C" fn command(v: Id, action: Id, e: Id) {
                     _ => (),
                 }
                 return;
+            }
+            s.code = Default::default();
+            if s.scope.is_some() {
+                s.toggle_jump();
             }
             s.lift();
             s.stop_drag();
@@ -1067,6 +1114,7 @@ extern "C" fn lifecycle(v: Id, action: Id, _: Id) {
                 s.sleeping = false;
                 s.scan();
             } else if action == sel!("windowDidResignKey:") {
+                s.code = Default::default();
                 s.lift();
                 s.untype();
                 s.stop_drag();
@@ -1454,7 +1502,7 @@ mod tests {
         assert!(state.play_key(0, true, &q));
         state.panel.turn(1, 320);
         assert!(state.play_key(0, false, &q));
-        assert!(state.settings && !state.typed[0]);
+        assert!(state.settings && state.typed[0].is_none());
         state.input = Input::Midi;
         state.play_key(0, true, &q);
         state.input = Input::Keyboard;

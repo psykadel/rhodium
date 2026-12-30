@@ -114,8 +114,10 @@ struct Player {
     studio: Studio,
     sampler: grand::Grand,
     organ: console::PlayerOrgan,
+    brass: rhodium::jump::Synth,
+    rate: u32,
     selected: usize,
-    mix: [f32; 3],
+    mix: [f32; 4],
     midi: Decoder,
     mouse: Decoder,
     ticks: f64,
@@ -137,8 +139,10 @@ impl Player {
             controls,
             piano: Instrument::new(rate, Quality::Live),
             sampler: grand::Grand::new(rate),
+            brass: rhodium::jump::Synth::new(rate),
+            rate: rate.round() as u32,
             selected: 0,
-            mix: [1., 0., 0.],
+            mix: [1., 0., 0., 0.],
             midi: Decoder::default(),
             mouse: Decoder::default(),
             ticks: 1e9 * info[1] as f64 / (info[0] as f64 * rate),
@@ -154,6 +158,7 @@ impl Player {
             self.studio.reset();
             self.sampler.clear();
             self.organ.clear();
+            self.brass.clear();
             grand_motion(Event::Reset);
             self.midi = Decoder::default();
             self.mouse = Decoder::default();
@@ -168,11 +173,25 @@ impl Player {
         let fading = FADE.load(Relaxed);
         let grand = grand::SELECTED.load(Acquire) && grand::BANK.get().is_some();
         let organ = console::SELECTED.load(Acquire);
-        let selected = if organ { 2 } else { usize::from(grand) };
+        let jump = self.controls.jump.load(Acquire);
+        let selected = if jump {
+            3
+        } else if organ {
+            2
+        } else {
+            usize::from(grand)
+        };
         if selected != self.selected {
+            if jump || self.selected == 3 {
+                self.controls.spectrum.reset(self.rate);
+            }
             self.selected = selected;
             grand_motion(Event::Reset);
             match selected {
+                3 => {
+                    self.brass.clear();
+                    self.brass.event(0, Event::Control(64, self.midi.pedal));
+                }
                 2 => self.organ.clear(),
                 1 => self.sampler.activate(self.midi.pedal),
                 _ => {
@@ -183,7 +202,7 @@ impl Player {
             }
         }
         let console = &self.controls.console;
-        if organ {
+        if selected == 2 {
             console.apply(&mut self.organ.engine);
         }
         for (i, lr) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -204,6 +223,7 @@ impl Player {
                             },
                         ),
                         Event::Control(c, v) => self.sampler.controller(c, v),
+                        Event::Bend(_) => {}
                         Event::Reset => {
                             self.sampler.clear();
                             self.sampler.controller(121, 0);
@@ -213,7 +233,10 @@ impl Player {
                     e.apply(&mut self.piano);
                 }
             };
-            if organ {
+            if jump {
+                MIDI.routed(t, &mut self.midi, |ch, e| self.brass.event(ch, e));
+                MOUSE.routed(t, &mut self.mouse, |ch, e| self.brass.event(16 + ch, e));
+            } else if organ {
                 MIDI.routed(t, &mut self.midi, |ch, e| {
                     self.organ.event(console, ch, false, e)
                 });
@@ -228,7 +251,7 @@ impl Player {
             }
             self.gain = (self.gain + if fading { -0.006 } else { 0.006 }).clamp(0., 1.);
             // Move the weight of the previous engines to the selected one.
-            // The weights also sum to one during rapid three-way changes.
+            // The weights also sum to one during rapid changes.
             let mut remaining = 1.;
             for (j, w) in self.mix.iter_mut().enumerate() {
                 if j == selected || *w == 0. {
@@ -243,12 +266,13 @@ impl Player {
                             self.studio.reset();
                         }
                         1 => self.sampler.clear(),
-                        _ => self.organ.clear(),
+                        2 => self.organ.clear(),
+                        _ => self.brass.clear(),
                     }
                 }
             }
             self.mix[selected] = remaining;
-            let [r, g, o] = self.mix;
+            let [r, g, o, b] = self.mix;
             let rhodes = if r > 0. {
                 self.studio.process(self.piano.sample())
             } else {
@@ -264,11 +288,14 @@ impl Player {
             } else {
                 [0.; 2]
             };
+            let synth = if b > 0. { self.brass.sample() } else { [0.; 2] };
             for j in 0..2 {
-                lr[j] = (r * rhodes[j] + g * piano[j] + o * rotary[j]) * self.gain;
+                lr[j] = (r * rhodes[j] + g * piano[j] + o * rotary[j] + b * synth[j]) * self.gain;
             }
         }
-        if organ {
+        if jump {
+            self.controls.spectrum.publish(buf);
+        } else if organ {
             console.publish(self.organ.engine.motion());
         }
         for (i, l) in LIGHTS.iter().enumerate() {

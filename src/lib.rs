@@ -315,6 +315,7 @@ impl Instrument {
         }
     }
 }
+pub mod jump;
 pub mod midi;
 pub mod organ;
 pub mod studio;

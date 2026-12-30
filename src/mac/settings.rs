@@ -13,7 +13,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
         Arc,
     },
 };
@@ -21,6 +21,9 @@ use touch::Touch;
 
 pub struct Controls {
     pub touch: Touch,
+    // Secret performance mode is session-only and never part of a preset.
+    pub jump: AtomicBool,
+    pub spectrum: rhodium::jump::spectrum::Feed,
     pub console: Arc<Console>,
     levels: AtomicU64,
     ambience: AtomicU32,
@@ -54,6 +57,8 @@ impl Controls {
     ) -> Arc<Self> {
         Arc::new(Self {
             touch: Touch::new(curves, feel),
+            jump: AtomicBool::new(false),
+            spectrum: Default::default(),
             console,
             levels: AtomicU64::new(pack(levels)),
             ambience: AtomicU32::new(pack_ambience(ambience.0, ambience.1)),

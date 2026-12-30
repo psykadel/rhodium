@@ -55,11 +55,21 @@ struct MovingTap {
 }
 impl MovingTap {
     fn new(rate: f64, ms: f64, excursion: f64, hz: f64, phase: f64) -> Self {
+        Self::with_history(rate, ms, excursion, hz, phase, 0)
+    }
+    fn with_history(
+        rate: f64,
+        ms: f64,
+        excursion: f64,
+        hz: f64,
+        phase: f64,
+        history: usize,
+    ) -> Self {
         let base = rate * ms * 0.001;
         let amplitude = rate * excursion * 0.001;
         let (s, c) = (phase * TAU).sin_cos();
         Self {
-            line: Line::new((base + amplitude).ceil() as usize),
+            line: Line::new(history.max((base + amplitude).ceil() as usize)),
             samples: base,
             sin: s * amplitude,
             cos: c * amplitude,
@@ -88,6 +98,49 @@ impl Band {
         self.bass += hp * (x - self.bass);
         self.body += lp * (x - self.bass - self.body);
         self.body
+    }
+}
+
+/// Two swept taps and a single darker return on the same delay lines.
+/// Leave the dry path intact so mono playback keeps its centre.
+pub(crate) struct Chorus {
+    taps: [MovingTap; 2],
+    returns: [usize; 2],
+    filters: [Band; 2],
+    hp: f64,
+    lp: f64,
+}
+impl Chorus {
+    pub fn new(rate: f64) -> Self {
+        let returns = [0.086, 0.113].map(|s| (rate * s).round() as usize);
+        Self {
+            taps: [
+                MovingTap::with_history(rate, 14.3, 1.13, 0.39, 0.17, returns[0]),
+                MovingTap::with_history(rate, 18.7, 1.06, 0.46, 0.65, returns[1]),
+            ],
+            filters: Default::default(),
+            returns,
+            hp: pole(120., rate),
+            lp: pole(3430., rate),
+        }
+    }
+    pub fn clear(&mut self) {
+        self.filters = Default::default();
+        for tap in &mut self.taps {
+            tap.line.clear();
+        }
+    }
+    pub fn process(&mut self, dry: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|i| {
+            let tap = &mut self.taps[i];
+            let wet = tap.read();
+            let echo = self.filters[i].process(tap.line.read(self.returns[i]), self.hp, self.lp);
+            if echo.abs() < 1e-18 && self.filters[i].bass.abs() < 1e-18 {
+                self.filters[i] = Band::default();
+            }
+            tap.line.push(f64::from(0.7 * dry[i] + 0.3 * dry[1 - i]));
+            dry[i] + (0.28 * wet + 0.092 * echo) as f32
+        })
     }
 }
 

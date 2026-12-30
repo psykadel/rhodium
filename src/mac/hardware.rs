@@ -723,6 +723,25 @@ pub fn test_callback() {
     assert!(motion.rotors[0].1 > 40. && motion.rotors[1].1 > 36.);
     assert!(buf.iter().any(|s| s.abs() > 0.001));
     check_organ_keys(&mut player);
+    // Enter over the organ, then return while both input sources are
+    // playing. The hidden mode must capture the actual output and leave
+    // both the manual state and the piano touch profile alone.
+    panel.controls.jump.store(true, Release);
+    MIDI.push(0, &[0x99, 63, 92]);
+    MOUSE.push(0, &[0x91, 68, 84]);
+    for _ in 0..40 {
+        player.render(&mut buf);
+    }
+    assert!(buf.iter().any(|s| s.abs() > 0.001));
+    let mut scope = rhodium::jump::spectrum::Spectrum::default();
+    assert!(scope.update(&panel.controls.spectrum));
+    assert!(scope.row(0).iter().any(|&v| v > 0.1));
+    panel.controls.jump.store(false, Release);
+    for _ in 0..8 {
+        player.render(&mut buf);
+    }
+    assert_eq!(panel.controls.console.motion().held, [0; 3]);
+    assert!(buf.iter().all(|&s| s == 0.));
     assert_eq!(panel.controls.touch.count(), 1);
     console::SELECTED.store(false, Release);
     for _ in 0..8 {
@@ -730,7 +749,7 @@ pub fn test_callback() {
     }
     assert_eq!(player.organ.engine.motion().held, [0; 3]);
     assert!(buf.iter().all(|&v| v == 0.));
-    println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch, panic and organ routing verified. No audio device opened.");
+    println!("MIDI packet → Lush stereo, peak {check_peak:.4}. Dry, touch, panic, organ and synth routing verified. No audio device opened.");
 }
 
 // The engine tests exercise individual contacts. Check the complete path

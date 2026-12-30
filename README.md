@@ -26,6 +26,17 @@ The Rhodes is ready immediately. Drag the two knobs on the instrument to adjust 
 
 In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the on-screen keys in either mode. Press **⌘K** to switch cameras.
 
+<details>
+<summary>A hidden instrument</summary>
+
+Type **JUMP** in the Rhodium window, with at most two seconds between letters. The stage goes black and a live spectrum follows an eight-voice brass synth. The cyan edge shows what you’re playing now. The older notes recede toward the sunset.
+
+Play with the Mac keys above, a connected MIDI keyboard or by dragging across the window. **Z** and **X** shift the Mac keys down and up an octave. Press **Esc** or type the code again to return to your instrument.
+
+[How the brass sound was built](validation/JUMP.md)
+
+</details>
+
 ## Hammond B3 with Leslie 122
 
 Select **Hammond B3** beside **Grand Piano**. Hold a chord and press **Space** or click the half-moon switch to change between Chorale and Tremolo. Choose **X-ray** in settings or press **⌘K** to open the speaker cabinet. Switch speeds while holding a chord and watch the treble horn accelerate ahead of the heavier bass rotor.

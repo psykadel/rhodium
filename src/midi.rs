@@ -28,6 +28,8 @@ pub enum Event {
     /// velocity) articulation is the signed speed relative to MIDI 64.
     Note(u8, f64, f64),
     Control(u8, u8),
+    /// Signed 14-bit wheel position, centered at zero.
+    Bend(i16),
     Reset,
 }
 impl Event {
@@ -167,6 +169,7 @@ impl Decoder {
                     send(Event::Note(a, velocity, acc));
                 }
             }
+            14 => send(Event::Bend((i16::from(b) << 7 | i16::from(a)) - 8192)),
             11 => {
                 match a {
                     19 => self.acc[ch] = Some(b),
@@ -185,6 +188,18 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::{Quality, LOW};
+    #[test]
+    fn pitch_bend_preserves_channel_center_and_running_status() {
+        let q = Queue::new();
+        q.push(0, &[0xe6, 0, 0, 0, 64, 127, 127]);
+        let mut seen = vec![];
+        q.routed(0, &mut Decoder::default(), |ch, e| {
+            if let Event::Bend(v) = e {
+                seen.push((ch, v));
+            }
+        });
+        assert_eq!(seen, [(6, -8192), (6, 0), (6, 8191)]);
+    }
     #[test]
     fn touch_preserves_endpoints_quiet_notes_and_every_high_resolution_step() {
         for n in -4..=4 {

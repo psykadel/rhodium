@@ -88,6 +88,23 @@ unsafe fn canvas(buf: &mut [u32], w: usize, h: usize) -> Id {
     assert!(!ctx.is_null());
     ctx
 }
+// Use the full window independently of the 3D camera or X-ray viewport.
+pub(super) unsafe fn draw_scope(g: Id, bounds: Rect, scope: &mut rhodium::jump::display::Display) {
+    use rhodium::jump::display::{HEIGHT, WIDTH};
+    let scale = (bounds.s.w / WIDTH as f64).min(bounds.s.h / HEIGHT as f64);
+    let (w, h) = (WIDTH as f64 * scale, HEIGHT as f64 * scale);
+    let viewport = rect((bounds.s.w - w) * 0.5, (bounds.s.h - h) * 0.5, w, h);
+    CGContextSaveGState(g);
+    fill(g, bounds, 0);
+    let context = canvas(scope.pixels(), WIDTH, HEIGHT);
+    let image = CGBitmapContextCreateImage(context);
+    CGContextTranslateCTM(g, 0., bounds.s.h);
+    CGContextScaleCTM(g, 1., -1.);
+    CGContextDrawImage(g, viewport, image);
+    CGImageRelease(image);
+    CGContextRelease(context);
+    CGContextRestoreGState(g);
+}
 fn decode(src: &[u8]) -> Vec<u32> {
     decode_at(src, X, Y)
 }
