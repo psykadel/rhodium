@@ -46,7 +46,7 @@ impl Feed {
 struct Analyzer {
     rate: u32,
     fft: Vec<[f32; 2]>,
-    twiddle: Vec<[f32; 2]>,
+    transform: super::Transform,
     window: Vec<f32>,
     bands: Vec<(usize, f32)>,
 }
@@ -58,12 +58,6 @@ impl Analyzer {
             _ => 8192,
         };
         let step = TAU / n as f32;
-        let twiddle = (0..n / 2)
-            .map(|i| {
-                let (s, c) = (i as f32 * step).sin_cos();
-                [c, -s]
-            })
-            .collect();
         let window = (0..n)
             .map(|i| 2. * (1. - (i as f32 * step).cos()) / n as f32)
             .collect();
@@ -82,31 +76,18 @@ impl Analyzer {
         Self {
             rate,
             fft: vec![[0.; 2]; n],
-            twiddle,
+            transform: super::Transform::new(n, false),
             window,
             bands,
         }
     }
     fn analyze(&mut self, feed: &Feed, end: u64) -> Row {
         let n = self.fft.len();
-        let shift = usize::BITS - n.ilog2();
         for (i, w) in self.window.iter().enumerate() {
             let x = end.checked_sub((n - i) as u64).map_or(0., |t| feed.at(t));
-            self.fft[i.reverse_bits() >> shift] = [x * w, 0.];
+            self.fft[self.transform.index(i)] = [x * w, 0.];
         }
-        let mut size = 2;
-        while size <= n {
-            for block in self.fft.chunks_exact_mut(size) {
-                let (lo, hi) = block.split_at_mut(size / 2);
-                for (j, (a, b)) in lo.iter_mut().zip(hi).enumerate() {
-                    let [c, s] = self.twiddle[j * (n / size)];
-                    let [r, i] = [b[0] * c - b[1] * s, b[0] * s + b[1] * c];
-                    *b = [a[0] - r, a[1] - i];
-                    *a = [a[0] + r, a[1] + i];
-                }
-            }
-            size *= 2;
-        }
+        self.transform.run(&mut self.fft);
         let mut peaks = [0.0f32; BANDS];
         for (&[r, i], &(band, tilt)) in self.fft[1..].iter().zip(&self.bands) {
             peaks[band] = peaks[band].max((r * r + i * i) * tilt);

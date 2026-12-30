@@ -85,46 +85,89 @@ fn every_key_sounds_at_device_rates_and_panic_clears_the_returns() {
     }
 }
 
-// Check oscillator tuning, the initial brass bite and the sustained
-// register on the actual stereo output, including chorus and room.
+// VCO2 sweeps briefly above VCO1 at the attack. Both remain in the
+// same register and move together once the short pitch envelope falls.
 #[test]
-fn octave_pair_and_filter_envelope_survive_the_signal_path() {
-    for rate in [44100, 48000, 96000] {
-        let mut s = Synth::new(rate as f64);
-        s.event(0, on(69));
-        let mut x = Vec::new();
-        for _ in 0..rate * 2 {
-            let [l, r] = s.sample();
-            x.push((l + r) * 0.5);
-        }
-        let magnitude = |hz: f32| {
-            let (mut a, mut b) = (0., 0.);
-            for (i, &v) in x[rate..].iter().enumerate() {
-                let t = TAU * i as f32 / rate as f32;
-                let (st, ct) = (hz * t).sin_cos();
-                let y = v * (1. - t.cos());
-                a += st * y;
-                b += ct * y;
+fn oscillators_share_the_wobble_but_only_one_scoops() {
+    for rate in [32000, 44100, 48000, 96000, 192000] {
+        let mut synth = Synth::new(rate as f64);
+        synth.event(0, on(69));
+        let mut low = f32::MAX;
+        let mut high = f32::MIN;
+        let mut crossings = 0;
+        let mut rising = false;
+        for i in 0..rate * 2 {
+            let before = synth.cards[0].phase;
+            synth.sample();
+            let after = synth.cards[0].phase;
+            let hz = |j: usize| (after[j] - before[j]).rem_euclid(1.) * rate as f32;
+            let spread = 1200. * (hz(1) / hz(0)).log2();
+            if i == rate / 100 {
+                assert!((100.0..115.).contains(&spread));
             }
-            a.hypot(b) / rate as f32
-        };
-        // The first card has the lower VCO just below A4 and the
-        // upper VCO just above A5. Its second harmonic also beats at A5.
-        for f in [438.5, 877., 881.9] {
-            let carrier = magnitude(f);
-            assert!(carrier > 0.001, "{rate} Hz, {f} Hz carrier {carrier}");
-            assert!(carrier > 10. * magnitude(f + 15.));
+            if i == rate / 20 {
+                assert!((21.0..32.).contains(&spread));
+            }
+            if i > rate / 4 {
+                assert!((6.8..7.5).contains(&spread));
+            }
+            let first = hz(0);
+            low = low.min(first);
+            high = high.max(first);
+            if first > 440. && !rising {
+                crossings += 1;
+                rising = true;
+            } else if first < 439.5 {
+                rising = false;
+            }
         }
-        let edge = |slice: &[f32]| {
-            let diff = slice.windows(2).map(|p| (p[0] - p[1]).powi(2)).sum::<f32>();
-            diff / slice.iter().map(|v| v * v).sum::<f32>()
-        };
-        assert!(edge(&x[..rate / 20]) > 1.3 * edge(&x[rate..]));
-        s.event(0, off(69));
-        for _ in 0..rate {
-            s.sample();
+        assert_eq!(crossings, 4);
+        assert!((437.5..438.2).contains(&low) && (441.7..442.4).contains(&high));
+        synth.event(0, off(69));
+        for _ in 0..rate / 48 {
+            synth.sample();
         }
-        assert!(s.sample().iter().all(|v| v.abs() < 0.0001));
+        assert!((0.34..0.41).contains(&synth.cards[0].amp.level));
+        for _ in 0..rate * 2 {
+            synth.sample();
+        }
+        assert!(synth.sample().iter().all(|v| v.abs() < 0.0001));
+    }
+}
+
+// Relative power in the top end of held OB-Xd notes. Sum Hann-windowed
+// frames of the actual output so oscillator beating is averaged out.
+#[test]
+fn sustained_brass_keeps_the_measured_high_harmonics() {
+    const N: usize = 8192;
+    let transform = Transform::new(N, false);
+    let mut frame = vec![[0.; 2]; N];
+    let mut synth = Synth::new(48000.);
+    for (note, target_db) in [(55, -17.42), (64, -14.56), (79, -10.86)] {
+        synth.event(0, on(note));
+        for _ in 0..14400 {
+            synth.sample();
+        }
+        let mut total = 0.;
+        let mut top = 0.;
+        for _ in 0..10 {
+            for i in 0..N {
+                let [l, r] = synth.sample();
+                let window = 1. - (TAU * i as f32 / N as f32).cos();
+                frame[transform.index(i)] = [(l + r) * window, 0.];
+            }
+            transform.run(&mut frame);
+            for (i, [re, im]) in frame[..N / 2].iter().enumerate() {
+                let power = re * re + im * im;
+                total += power;
+                if i * 48000 > N * 4000 {
+                    top += power;
+                }
+            }
+        }
+        let db = 10. * (top / total).log10();
+        assert!((db - target_db).abs() < 2.5, "MIDI {note}: {db} dB");
+        synth.clear();
     }
 }
 

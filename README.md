@@ -33,7 +33,7 @@ Type **JUMP** in the Rhodium window, with at most two seconds between letters. T
 
 Play with the Mac keys above, a connected MIDI keyboard or by dragging across the window. **Z** and **X** shift the Mac keys down and up an octave. Press **Esc** or type the code again to return to your instrument.
 
-[How the brass sound was built](validation/JUMP.md)
+[How we measured and tuned the brass sound](validation/JUMP.md)
 
 </details>
 

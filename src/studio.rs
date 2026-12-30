@@ -10,7 +10,6 @@ mod preamp;
 mod space;
 mod vibe;
 use preamp::Preamp;
-pub(crate) use space::Chorus;
 pub use space::{Ambience, Room};
 use space::{Echo, Reverb};
 use vibe::Vibe;
