@@ -31,6 +31,8 @@ In **Keyboard** mode, play with **A W S E D F T G Y H U J K**. You can click the
 
 Type **JUMP** in the Rhodium window, with at most two seconds between letters. The stage goes black and a live spectrum follows an eight-voice brass synth. The cyan edge shows what you’re playing now. The older notes recede toward the sunset.
 
+Play a short chord, then a sustained one. Each key starts two pairs of detuned saw waves. One oscillator in each pair begins to waver as you hold the note. When you let go, the room rings longer on the right.
+
 Play with the Mac keys above, a connected MIDI keyboard or by dragging across the window. **Z** and **X** shift the Mac keys down and up an octave. Press **Esc** or type the code again to return to your instrument.
 
 [How we matched the brass sound to a keyboard recording](validation/JUMP.md)
@@ -107,15 +109,18 @@ On an Apple Silicon Mac running macOS 13 or later, install Rust and Xcode Comman
 
 ## Test
 
-With Rust on macOS or Linux, run the tests, time a 105-strike Rhodes performance and measure the Hammond at 48 kHz with 64-frame buffers. These commands run without an audio device.
+With Rust on macOS or Linux, run the tests and measure the Rhodes, Hammond and brass synth at 48 kHz with 64-frame buffers. These commands run without an audio device.
 
 ```sh
 cargo test --release --lib
 cargo run --release --bin lab -- live 48000 64 score
 cargo run --release --bin lab -- hammond 48000 64
+cargo run --release --bin lab -- jump 48000 64
 ```
 
 Run `cargo run --release --bin lab -- hammond listen` to render nine stereo WAV files in `target/hammond/`. Start with `leslie.wav` to hear the two rotors change speed, then compare the same passage in `dry.wav` and `lush.wav`.
+
+Run `cargo run --release --bin lab -- jump listen` to hear a low octave, a short attack and a chord fading into the room. The three stereo WAV files go in `target/jump/`.
 
 On macOS, `cargo run --release --bin rhodium -- --self-test` checks MIDI routing and switching between the Rhodes and organ without opening an audio device. It plays all 88 keys on each Hammond part in Dry and Lush, verifies the sound and X-ray key state, and reports the time to process 64 frames.
 

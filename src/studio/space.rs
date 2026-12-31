@@ -40,9 +40,52 @@ impl Line {
         let i = delay as usize;
         let t = delay - i as f64;
         // Four-point Lagrange interpolation for moving read heads.
-        let [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(|n| self.read(n));
+        let a = self.read(i - 1);
+        let b = self.read(i);
+        let c = self.read(i + 1);
+        let d = self.read(i + 2);
         (t - 1.) * (t - 2.) * ((t + 1.) * 0.5 * b - t * (a / 6.))
             + t * (t + 1.) * ((2. - t) * 0.5 * c + (t - 1.) * (d / 6.))
+    }
+}
+
+// A fixed tap only needs as many slots as the delay itself. After
+// the first lap the next write position holds the oldest sample.
+struct FixedDelay {
+    data: Box<[f64]>,
+    pos: usize,
+    full: bool,
+}
+impl FixedDelay {
+    fn new(rate: f64, ms: f64) -> Self {
+        let length = (rate * ms * 0.001).round() as usize;
+        debug_assert!(length > 0);
+        Self {
+            data: vec![0.; length].into_boxed_slice(),
+            pos: 0,
+            full: false,
+        }
+    }
+    fn clear(&mut self) {
+        self.pos = 0;
+        self.full = false;
+    }
+    #[inline]
+    fn read(&self) -> f64 {
+        if self.full {
+            self.data[self.pos]
+        } else {
+            0.
+        }
+    }
+    #[inline]
+    fn push(&mut self, x: f64) {
+        self.data[self.pos] = x;
+        self.pos += 1;
+        if self.pos == self.data.len() {
+            self.pos = 0;
+            self.full = true;
+        }
     }
 }
 
@@ -144,39 +187,33 @@ impl Echo {
 }
 
 struct Diffuser {
-    line: Line,
-    time: usize,
+    line: FixedDelay,
     g: f64,
 }
 impl Diffuser {
     fn new(rate: f64, ms: f64, g: f64) -> Self {
-        let time = (rate * ms * 0.001).round() as usize;
         Self {
-            line: Line::new(time),
-            time,
+            line: FixedDelay::new(rate, ms),
             g,
         }
     }
     #[inline]
     fn process(&mut self, x: f64) -> f64 {
-        let y = self.line.read(self.time) - self.g * x;
+        let y = self.line.read() - self.g * x;
         self.line.push(x + self.g * y);
         y
     }
 }
 
 struct Entrance {
-    delay: Line,
-    time: usize,
+    delay: FixedDelay,
     scatter: [Diffuser; 4],
     filter: Band,
 }
 impl Entrance {
     fn new(rate: f64, ms: f64, times: [f64; 4]) -> Self {
-        let time = (rate * ms * 0.001).round() as usize;
         Self {
-            delay: Line::new(time),
-            time,
+            delay: FixedDelay::new(rate, ms),
             scatter: std::array::from_fn(|i| {
                 Diffuser::new(rate, times[i], [0.71, 0.69, -0.63, 0.58][i])
             }),
@@ -192,7 +229,7 @@ impl Entrance {
     }
     #[inline]
     fn process(&mut self, x: f64, hp: f64, lp: f64) -> f64 {
-        let mut y = self.delay.read(self.time);
+        let mut y = self.delay.read();
         self.delay.push(self.filter.process(x, hp, lp));
         for section in &mut self.scatter {
             y = section.process(y);
@@ -264,16 +301,20 @@ impl Path {
 /// Orthonormal diffusion. The delay lengths and absorption set decay,
 /// independently of how many paths contribute to a given sample.
 #[inline]
-fn scatter(mut v: Field) -> Field {
-    for stride in [1, 2, 4, 8] {
+fn scatter<const N: usize>(mut v: [f64; N]) -> [f64; N] {
+    debug_assert!(N.is_power_of_two());
+    let mut stride = 1;
+    while stride < N {
         for chunk in v.chunks_exact_mut(2 * stride) {
             let (first, second) = chunk.split_at_mut(stride);
             for (a, b) in first.iter_mut().zip(second) {
                 (*a, *b) = (*a + *b, *a - *b);
             }
         }
+        stride *= 2;
     }
-    v.map(|x| 0.25 * x)
+    let gain = 1. / (N as f64).sqrt();
+    v.map(|x| gain * x)
 }
 
 /// Short allpasses between orthogonal mixes raise echo density without
@@ -384,3 +425,26 @@ impl Reverb {
 mod ambience;
 pub(crate) use ambience::BrassRoom;
 pub use ambience::{Ambience, Room};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_delay_matches_a_tap_through_wraps_and_resets() {
+        for n in [1, 37, 64, 2049] {
+            let mut tap = Line::new(n);
+            let mut fixed = FixedDelay::new(48000., n as f64 / 48.);
+            for count in [3 * n + 1, n / 2, 2 * n] {
+                tap.clear();
+                fixed.clear();
+                for i in 0..count {
+                    assert_eq!(fixed.read(), tap.read(n));
+                    let x = (i + 1) as f64;
+                    tap.push(x);
+                    fixed.push(x);
+                }
+            }
+        }
+    }
+}

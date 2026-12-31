@@ -1,6 +1,6 @@
-//! Rooms for the stereo grand. Fixed acoustic paths keep the pitch of
-//! sustained strings steady. Only the reflected sound enters these filters.
-use super::{pole, scatter, Band, Diffuser, Entrance, Field, Line, PATHS};
+//! Stereo rooms for the grand and the brass synth. The grand keeps
+//! fixed paths. The brass return moves as it decays.
+use super::{pole, scatter, Band, Diffuser, Entrance, Field, FixedDelay, Line, MovingTap, PATHS};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u16)]
@@ -107,8 +107,7 @@ fn reflections(rate: f64, d: &Design, source: f64, ear: f64) -> Vec<Reflection> 
 }
 
 struct Branch {
-    line: Line,
-    delay: usize,
+    line: FixedDelay,
     diffuser: Diffuser,
     weights: [f64; 3],
     send: f64,
@@ -117,20 +116,17 @@ struct Branch {
 }
 
 impl Branch {
-    fn new(rate: f64, d: &Design, i: usize) -> Self {
+    fn new(rate: f64, scale: f64, decay: [f64; 3], i: usize) -> Self {
         let ms = [
             16.73, 25.51, 37.07, 20.27, 42.71, 32.63, 22.99, 48.79, 28.49, 17.93, 45.83, 35.11,
             30.13, 39.41, 53.17, 26.81,
-        ][i] * d.scale;
-        let diffuse_ms = (1.19 + 0.31 * ((7 * i) % PATHS) as f64) * d.scale;
-        let delay = (ms * rate * 0.001).round() as usize;
+        ][i] * scale;
+        let diffuse_ms = (1.19 + 0.31 * ((7 * i) % PATHS) as f64) * scale;
         // A loss of 60 dB per nominal decay time, including allpass transit.
-        let [low, mid, high] = d
-            .decay
-            .map(|seconds| 10f64.powf(-0.003 * (ms + diffuse_ms) / seconds));
+        let [low, mid, high] =
+            decay.map(|seconds| 10f64.powf(-0.003 * (ms + diffuse_ms) / seconds));
         Self {
-            line: Line::new(delay),
-            delay,
+            line: FixedDelay::new(rate, ms),
             diffuser: Diffuser::new(
                 rate,
                 diffuse_ms,
@@ -141,6 +137,18 @@ impl Branch {
             bass: 0.,
             body: 0.,
         }
+    }
+    #[inline]
+    fn next(&mut self) -> f64 {
+        self.diffuser.process(self.line.read())
+    }
+    #[inline]
+    fn feed(&mut self, x: f64, v: f64, low: f64, high: f64) {
+        self.bass += low * (v - self.bass);
+        self.body += high * (v - self.body);
+        let [a, c, h] = self.weights;
+        self.line
+            .push(self.send * x + a * self.bass + c * self.body + h * v);
     }
     fn clear(&mut self) {
         self.line.clear();
@@ -187,7 +195,7 @@ impl Venue {
                 Entrance::new(rate, 11.9 * s, [1.313, 3.557, 5.693, 8.123].map(|t| t * s)),
                 Entrance::new(rate, 13.6 * s, [1.721, 2.893, 6.113, 9.271].map(|t| t * s)),
             ],
-            branches: std::array::from_fn(|i| Branch::new(rate, &d, i)),
+            branches: std::array::from_fn(|i| Branch::new(rate, d.scale, d.decay, i)),
             hp: pole(105., rate),
             lp: pole(7600., rate),
             low: pole(165., rate),
@@ -224,18 +232,10 @@ impl Venue {
         // Balanced stereo injection, orthogonal mixing and a permutation
         // between bounces. No delay length changes while a note is ringing.
         let send = [l, r, -l, r, -r, l, r, l, r, -l, -r, -l, l, -r, -l, r];
-        let returns: Field = std::array::from_fn(|i| {
-            let path = &mut self.branches[i];
-            path.diffuser.process(path.line.read(path.delay))
-        });
+        let returns: Field = std::array::from_fn(|i| self.branches[i].next());
         let field = scatter(returns);
         for (i, b) in self.branches.iter_mut().enumerate() {
-            let v = field[(5 * i + 3) % PATHS];
-            b.bass += self.low * (v - b.bass);
-            b.body += self.high * (v - b.body);
-            let [a, c, h] = b.weights;
-            b.line
-                .push(b.send * send[i] + a * b.bass + c * b.body + h * v);
+            b.feed(send[i], field[(5 * i + 3) % PATHS], self.low, self.high);
         }
         [
             early[0] + self.late * field[6],
@@ -244,31 +244,165 @@ impl Venue {
     }
 }
 
-/// Fixed brass return. The recorded release loses the direct sound
-/// quickly, then the midrange fades about 30 dB per second. Keep the
-/// early reflections lower than in the piano rooms.
+// Each output in the recording has its own decay. Share delay and
+// absorption code with the fixed piano rooms but keep the fields independent.
+struct BrassDesign {
+    send: [f64; 2],
+    decay: [f64; 3],
+    scale: f64,
+    pre_ms: f64,
+    motion_hz: f64,
+    mix_hz: f64,
+    phase: f64,
+    diffusion_ms: [f64; 4],
+    band_hz: [f64; 2],
+    early: f64,
+    late: f64,
+}
+
+const BRASS: [BrassDesign; 2] = [
+    BrassDesign {
+        send: [0.83, 0.21],
+        decay: [1.70, 1.62, 1.10],
+        scale: 0.948,
+        pre_ms: 11.9,
+        motion_hz: 1.36,
+        mix_hz: 2.88,
+        phase: 0.33,
+        diffusion_ms: [1.313, 3.557, 5.693, 8.123],
+        band_hz: [230., 7420.],
+        early: 0.051,
+        late: 0.292,
+    },
+    BrassDesign {
+        send: [0.388, 0.735],
+        decay: [2.40, 2.24, 1.67],
+        scale: 1.013,
+        pre_ms: 17.6,
+        motion_hz: 2.08,
+        mix_hz: 3.48,
+        phase: 0.93,
+        diffusion_ms: [1.721, 2.893, 6.113, 9.271],
+        band_hz: [112., 4300.],
+        early: 0.084,
+        late: 0.578,
+    },
+];
+
+// Two slowly turning pairs keep a sustained pitch from ringing at
+// fixed room resonances. The rotations preserve energy, leaving the
+// decay times to the absorption filters. No moving feedback delays.
+struct Rotation {
+    angle: (f64, f64),
+    step: (f64, f64),
+}
+
+impl Rotation {
+    fn new(rate: f64, hz: f64, phase: f64) -> Self {
+        use std::f64::consts::TAU;
+        Self {
+            angle: (phase * TAU).sin_cos(),
+            step: (hz * TAU / rate).sin_cos(),
+        }
+    }
+
+    #[inline]
+    fn mix(&mut self, f: &mut [f64; 8]) {
+        let (x, y) = self.angle;
+        let (a, b) = self.step;
+        let (s, c) = (b * x + a * y, b * y - a * x);
+        self.angle = (s, c);
+        // Complementary angles use a single oscillator per channel.
+        (f[0], f[4]) = (c * f[0] + s * f[4], c * f[4] - s * f[0]);
+        (f[1], f[5]) = (s * f[1] + c * f[5], s * f[5] - c * f[1]);
+    }
+}
+
+struct BrassChannel {
+    branches: [Branch; 8],
+    entrance: Entrance,
+    mid: Band,
+    center: f64,
+    tap: MovingTap,
+    rotation: Rotation,
+    low: f64,
+    high: f64,
+    hp: f64,
+    lp: f64,
+    design: &'static BrassDesign,
+}
+impl BrassChannel {
+    fn new(rate: f64, channel: usize) -> Self {
+        let d = &BRASS[channel];
+        // Move only the combined return. Take the tap's nominal delay
+        // out of the pre-delay so the first reflections stay in place.
+        const TAP_MS: f64 = 1.85;
+        Self {
+            branches: std::array::from_fn(|i| Branch::new(rate, d.scale, d.decay, 8 * channel + i)),
+            entrance: Entrance::new(rate, d.pre_ms - TAP_MS, d.diffusion_ms),
+            mid: Band::default(),
+            center: pole(906., rate),
+            tap: MovingTap::new(rate, TAP_MS, 0.315, d.motion_hz, d.phase),
+            rotation: Rotation::new(rate, d.mix_hz, [0.125, 0.81][channel]),
+            low: pole(210., rate),
+            high: pole(6350., rate),
+            hp: pole(d.band_hz[0], rate),
+            lp: pole(d.band_hz[1], rate),
+            design: d,
+        }
+    }
+    fn clear(&mut self) {
+        self.entrance.clear();
+        self.mid = Band::default();
+        self.tap.line.clear();
+        for b in &mut self.branches {
+            b.clear();
+        }
+    }
+    #[inline]
+    fn sample(&mut self, [l, r]: [f64; 2]) -> f64 {
+        let [a, b] = self.design.send;
+        // The gaps in the recording have less energy around 1 kHz
+        // than the held notes. Keep that cut off the direct path.
+        let x = a * l + b * r;
+        let send = x - 0.43 * self.mid.process(x, self.center, self.center);
+        let y = self.entrance.process(send, self.hp, self.lp);
+        let v: [f64; 8] = std::array::from_fn(|i| self.branches[i].next());
+        let mut f = scatter(v);
+        self.rotation.mix(&mut f);
+        for (i, (b, x)) in self
+            .branches
+            .iter_mut()
+            .zip([y, -y, y, y, -y, y, y, -y])
+            .enumerate()
+        {
+            b.feed(x, f[(5 * i + 3) % 8], self.low, self.high);
+        }
+        let wet = self.tap.read();
+        self.tap
+            .line
+            .push(self.design.late * f[6] + self.design.early * y);
+        wet
+    }
+}
+
 pub(crate) struct BrassRoom {
-    venue: Venue,
+    channels: [BrassChannel; 2],
     tail: usize,
     limit: usize,
 }
 impl BrassRoom {
     pub fn new(rate: f64) -> Self {
-        let design = Design {
-            decay: [1.50, 2.05, 1.43],
-            scale: 1.27,
-            early: 0.145,
-            late: 0.48,
-            ..Room::Recital.design()
-        };
         Self {
-            venue: Venue::from_design(rate, design),
+            channels: std::array::from_fn(|i| BrassChannel::new(rate, i)),
             tail: 0,
             limit: (rate * 5.) as usize,
         }
     }
     pub fn reset(&mut self) {
-        self.venue.clear();
+        for c in &mut self.channels {
+            c.clear();
+        }
         self.tail = 0;
     }
     pub fn process(&mut self, dry: [f32; 2]) -> [f32; 2] {
@@ -282,8 +416,8 @@ impl BrassRoom {
         } else {
             self.tail -= 1;
         }
-        let wet = self.venue.process(dry.map(f64::from));
-        [dry[0] + wet[0] as f32, dry[1] + wet[1] as f32]
+        let input = dry.map(f64::from);
+        std::array::from_fn(|i| dry[i] + self.channels[i].sample(input) as f32)
     }
 }
 

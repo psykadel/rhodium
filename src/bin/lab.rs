@@ -5,6 +5,8 @@ use std::{
     io::{BufWriter, Write},
     time::Instant,
 };
+#[path = "../../validation/jump.rs"]
+mod brass;
 #[path = "../../validation/hammond.rs"]
 mod hammond;
 #[path = "../../validation/score.rs"]
@@ -102,6 +104,7 @@ fn main() {
         }
         Some("live") => live(),
         Some("hammond") => hammond::report(),
+        Some("jump") => brass::report(),
         Some("compare") => compare(env::args().nth(2)),
         Some("sweep") => sweep(),
         Some("takes") => takes(Quality::Live),
